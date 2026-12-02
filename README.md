@@ -26,6 +26,7 @@ Replace `<tool>` with a folder name below (for example `flow-mcp`). Every value 
 | [gemini-web](gemini-web/) | The Gemini web app from the command line, with your own account |
 | [gemini-agent](gemini-agent/) | A coding agent (mini-swe-agent) for Gemini: the web app with your own account, the API as fallback |
 | [aparat](aparat/) | Upload and publish videos to your Aparat channel without a browser |
+| [ask-youtube](ask-youtube/) | YouTube's own AI (Ask YouTube) in one step: question URL + page script returns the suggested videos |
 
 ## Hosting
 | Tool | What it does |
