@@ -19,6 +19,14 @@ def strip(t):
     return t
 
 
+def strip_count(t):
+    """For the letter count only: drop paths and ids, which are Latin but not English text."""
+    t = strip(t)
+    t = re.sub(r'\S*[\\/]\S*', ' ', t)                  # paths: E:\CodeBase\My, C:/Users/...
+    t = re.sub(r'\b(?=\w*\d)[\w-]{6,}\b', ' ', t)      # ids/hashes: b764afad, local_..., 753c9ff5
+    return t
+
+
 def texts(content):
     if isinstance(content, str):
         return [content], False
@@ -80,7 +88,7 @@ def main():
     if len(FA.findall(u)) < 3 or len(FA.findall(u)) < len(LAT.findall(u)):
         return  # the user's last own message was not Persian
     raw = '\n'.join(reply)
-    a = strip(raw)
+    a = strip_count(raw)
     fa, lat = len(FA.findall(a)), len(LAT.findall(a))
     bad = bad_lines(raw)
     if lat > fa or bad:
