@@ -1,7 +1,7 @@
 """Stop hook: if the user wrote in Persian and the reply is not Persian, block the stop and make Claude rewrite it.
 
 Written notes did not stop English replies, so this enforces it.
-Also blocks any line that starts with a Latin word or digit, and judges the language by
+Also blocks a mostly-Latin line that starts with a Latin word or digit (a mostly-Persian line may open with a term), and judges the language by
 the user's last OWN message (peer cross-session notes are ignored for the language check).
 """
 import json, re, sys
@@ -52,6 +52,10 @@ def bad_lines(raw):
     for ln in t.splitlines():
         s = LEAD.sub('', ln)
         if s and re.match(r'[A-Za-z0-9۰-۹٠-٩]', s):
+            # A mostly-Persian line that only opens with a Latin term or a number
+            # («**Compress to RAR**: اول منوی ...») still shows right-to-left: leave it.
+            if len(re.findall(r'[؀-ۿ‌]+', s)) >= len(re.findall(r'[A-Za-z]+', strip_count(s))):
+                continue
             out.append(ln.strip()[:40])
     return out
 
@@ -96,8 +100,8 @@ def main():
             "These lines start with a Latin word or a digit, which breaks right-to-left display: "
             + " | ".join(bad) + ".")
         print(json.dumps({"decision": "block", "reason":
-            "The user writes in Persian. " + why + " Rewrite the WHOLE reply in Persian now "
-            "(max 4 lines, EVERY line starts with a Persian word; put a Persian word before any name, term or number, "
+            "The user writes in Persian. " + why + " Rewrite the reply in Persian now, keeping all its content "
+            "(put a Persian word before a name, term or number that opens a mostly-English line, "
             "e.g. «سشن Model Trainer ...», «مدل r2 ...»). Do not apologise; just give the corrected answer."},
             ensure_ascii=False))
 
