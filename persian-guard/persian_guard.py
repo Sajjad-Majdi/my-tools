@@ -1,7 +1,7 @@
 """Stop hook: if the user wrote in Persian and the reply is not Persian, block the stop and make Claude rewrite it.
 
 Written notes did not stop English replies, so this enforces it.
-Also blocks a mostly-Latin line that starts with a Latin word or digit (a mostly-Persian line may open with a term), and judges the language by
+Also blocks any paragraph, heading or list whose first strong letter is Latin (it would show left-aligned), and judges the language by
 the user's last OWN message (peer cross-session notes are ignored for the language check).
 """
 import json, re, sys
@@ -42,20 +42,31 @@ def texts(content):
 LEAD = re.compile('^[\\s\\-*•#>\\[\\]()_~|‌‏‎«»"\'.:،!?]+')
 
 
+LIST = re.compile(r'^\s*([-*•+]|\d+[.)])\s+')
+STRONG = re.compile(r'[A-Za-z؀-ۿݐ-ݿﭐ-﷿ﹰ-﻿]')
+
+
 def bad_lines(raw):
-    """Lines whose first word is Latin or a digit (breaks RTL)."""
+    """Blocks that would show LEFT-aligned. The app gives each paragraph, heading and list one
+    direction from its first strong letter (digits and punctuation do not count), so only the
+    first line of a paragraph and the first item of a list decide; later lines follow it."""
     t = re.sub(r'<([a-zA-Z_-]+)[^>]*>.*?</\1>', ' ', raw, flags=re.S)
-    t = re.sub(r'```.*?```', ' ', t, flags=re.S)
-    t = re.sub(r'`[^`]*`', 'X', t)           # inline code at line start counts as Latin
+    t = re.sub(r'```.*?```', '\n\n', t, flags=re.S)   # a code block is its own (LTR) box
+    t = re.sub(r'`[^`]*`', 'X', t)                     # inline code counts as Latin
     t = re.sub(r'\]\([^)]*\)', ']', t)
-    out = []
+    t = re.sub(r'https?://\S+', 'X', t)
+    out, prev = [], 'blank'
     for ln in t.splitlines():
-        s = LEAD.sub('', ln)
-        if s and re.match(r'[A-Za-z0-9۰-۹٠-٩]', s):
-            # A mostly-Persian line that only opens with a Latin term or a number
-            # («**Compress to RAR**: اول منوی ...») still shows right-to-left: leave it.
-            if len(re.findall(r'[؀-ۿ‌]+', s)) >= len(re.findall(r'[A-Za-z]+', strip_count(s))):
-                continue
+        if not ln.strip():
+            prev = 'blank'
+            continue
+        kind = 'list' if LIST.match(ln) else ('head' if ln.lstrip().startswith('#') else 'para')
+        starts = kind == 'head' or prev == 'blank' or (kind == 'list') != (prev == 'list')
+        prev = kind
+        if not starts:
+            continue
+        m = STRONG.search(LIST.sub('', ln))
+        if m and LAT.match(m.group(0)):
             out.append(ln.strip()[:40])
     return out
 
@@ -97,11 +108,11 @@ def main():
     bad = bad_lines(raw)
     if lat > fa or bad:
         why = "Your last reply is not Persian." if lat > fa else (
-            "These lines start with a Latin word or a digit, which breaks right-to-left display: "
+            "These paragraphs or lists start with a Latin letter, so they show LEFT-aligned: "
             + " | ".join(bad) + ".")
         print(json.dumps({"decision": "block", "reason":
-            "The user writes in Persian. " + why + " Rewrite the reply in Persian now, keeping all its content "
-            "(put a Persian word before a name, term or number that opens a mostly-English line, "
+            "The user writes in Persian. " + why + " Rewrite the reply in Persian now, keeping all its content; every reply must show right-aligned "
+            "(start each paragraph and each list with a Persian word, before any name or term, "
             "e.g. «سشن Model Trainer ...», «مدل r2 ...»). Do not apologise; just give the corrected answer."},
             ensure_ascii=False))
 
