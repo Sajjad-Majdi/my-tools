@@ -8,6 +8,7 @@
 //   tg search <query> [--chat c] [--limit 20] [--since d]
 //   tg unread [--max-chats 20] [--per-chat 10] [--muted]
 //   tg download <chat> <message_id> [--dir folder]
+//   tg transcribe <chat> <message_id>      Telegram's own speech-to-text of a voice / video note
 //   tg read <chat> [--max-id N]           mark as read
 //   tg send <chat> <text...> [--reply-to N]   (never to real people without the user's OK; same for the next four)
 //   tg send-album <chat> <path> <path> [...] [--caption "..."] [--reply-to N]
@@ -110,6 +111,11 @@ try {
     case "download": {
       if (!rest[0] || !rest[1]) die("usage: tg download <chat> <message_id> [--dir folder]");
       await tool("download_media", { chat: rest[0], message_id: Number(rest[1]), dir: o.dir });
+      break;
+    }
+    case "transcribe": {
+      if (!rest[0] || !rest[1]) die("usage: tg transcribe <chat> <message_id>");
+      await tool("transcribe_audio", { chat: rest[0], message_id: Number(rest[1]) });
       break;
     }
     case "read": {

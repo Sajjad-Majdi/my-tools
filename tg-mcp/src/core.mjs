@@ -717,6 +717,24 @@ export const TOOLS = {
       return { path: file, size, ms: Date.now() - t0, type: md.type };
     },
   },
+  transcribe_audio: {
+    description: "Telegram's own speech-to-text of one voice or video note (the transcribe button). Returns the text; waits while Telegram is still writing it.",
+    shape: { chat: chatArg, message_id: z.number().int() },
+    deadline: 3 * 60_000,
+    async run({ chat, message_id }) {
+      const c = await tgc();
+      const peer = await resolveChat(chat);
+      const t0 = Date.now();
+      let r;
+      for (let i = 0; i < 20; i++) {
+        r = await c.invoke(new Api.messages.TranscribeAudio({ peer, msgId: message_id }));
+        if (!r.pending) break;
+        await new Promise((ok) => setTimeout(ok, 4000)); // asking again returns the same job, with more text when ready
+      }
+      return { text: r.text || "", pending: !!r.pending, transcription_id: String(r.transcriptionId),
+        trial_left: r.trialRemainsNum, trial_until: r.trialRemainsUntilDate, ms: Date.now() - t0 };
+    },
+  },
   mark_read: {
     description: "Mark a chat as read (up to max_id, or all).",
     shape: { chat: chatArg, max_id: z.number().int().optional() },
