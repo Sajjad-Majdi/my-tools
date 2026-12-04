@@ -14,7 +14,7 @@
 //   tg send-album <chat> <path> <path> [...] [--caption "..."] [--reply-to N]
 //   tg send-file <chat> <path> [--caption "..."] [--as auto|photo|document|video|audio|voice] [--reply-to N]
 //   tg forward <from_chat> <id[,id...]> <to_chat> [--copy]   --copy = without "Forwarded from"
-//   tg edit <chat> <message_id> <text...>     edit one of the user's own messages
+//   tg edit <chat> <message_id> <text...> [--html|--md]   edit one of the user's own messages; links need --html: <a href="url">text</a>
 //   tg press <chat> <message_id> <button...>  press a bot button (text, part of it, "row,col" or index)
 //   tg buttons <chat> <message_id>            list the buttons of a message
 //   tg archive <chat> | tg unarchive <chat>   (archive, never delete)
@@ -40,7 +40,7 @@ const { values: o, positionals: p } = parseArgs({
     chat: { type: "string" }, "max-chats": { type: "string" }, "per-chat": { type: "string" }, muted: { type: "boolean" },
     dir: { type: "string" }, "max-id": { type: "string" }, "reply-to": { type: "string" }, n: { type: "string" },
     caption: { type: "string" }, as: { type: "string" }, copy: { type: "boolean" }, dry: { type: "boolean" }, "no-open": { type: "boolean" },
-    compact: { type: "boolean" }, ascii: { type: "boolean" }, help: { type: "boolean", short: "h" },
+    md: { type: "boolean" }, html: { type: "boolean" }, compact: { type: "boolean" }, ascii: { type: "boolean" }, help: { type: "boolean", short: "h" },
   },
 });
 const num = (v) => (v === undefined ? undefined : Number(v));
@@ -145,7 +145,7 @@ try {
     }
     case "edit": {
       if (!rest[0] || !rest[1] || !rest[2]) die("usage: tg edit <chat> <message_id> <text...>");
-      await tool("edit_message", { chat: rest[0], message_id: Number(rest[1]), text: rest.slice(2).join(" ") });
+      await tool("edit_message", { chat: rest[0], message_id: Number(rest[1]), text: rest.slice(2).join(" "), parse_mode: o.md ? "md" : o.html ? "html" : undefined });
       break;
     }
     case "press": {

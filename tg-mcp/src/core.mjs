@@ -932,12 +932,15 @@ export const TOOLS = {
   edit_message: {
     description:
       "Edit the text (or the caption) of one of the user's own messages. In a chat with real people this needs the user's OK, like sending.",
-    shape: { chat: chatArg, message_id: z.number().int(), text: z.string().min(1) },
+    shape: {
+      chat: chatArg, message_id: z.number().int(), text: z.string().min(1),
+      parse_mode: z.enum(["md", "html"]).optional().describe("html: <b>, <a href='url'>text</a> (use this for links); md: **bold** only, links are NOT parsed. Without it the text is plain."),
+    },
     deadline: 60_000,
-    async run({ chat, message_id, text }) {
+    async run({ chat, message_id, text, parse_mode }) {
       const c = await tgc();
       const peer = await resolveChat(chat);
-      const m = await c.editMessage(peer, { message: message_id, text });
+      const m = await c.editMessage(peer, { message: message_id, text, ...(parse_mode ? { parseMode: parse_mode } : {}) });
       return { id: m.id, edited: when(m.editDate || m.date) };
     },
   },
