@@ -182,6 +182,9 @@ def _launch(headless: bool, port: int, url: str) -> subprocess.Popen:
     proxy = config.get("chrome_proxy", "GWEB_CHROME_PROXY") or config.get("proxy", "GWEB_PROXY")
     if proxy:
         args.append(f"--proxy-server={proxy}")
+        spki = config.get("proxy_spki_file", "GWEB_PROXY_SPKI_FILE")   # fingerprint of a local proxy that opens TLS itself
+        if spki:
+            args.append("--ignore-certificate-errors-spki-list=" + pathlib.Path(spki).read_text().strip())
     kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if headless:
         args += ["--headless=new", "--disable-gpu", "--mute-audio"]

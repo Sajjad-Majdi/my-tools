@@ -107,13 +107,13 @@ def outbound(r):
     return o
 
 
-def _edge_ok(ip, host):
+def _edge_ok(ip, host, wait=5):
     """Seconds for an HTTPS GET of the tunnel Worker's front page through one Cloudflare edge IP, or None."""
     t = time.time()
     try:
-        raw = socket.create_connection((ip, 443), timeout=5)
+        raw = socket.create_connection((ip, 443), timeout=wait)
         with ssl.create_default_context().wrap_socket(raw, server_hostname=host) as s:
-            s.settimeout(5)
+            s.settimeout(wait)
             s.sendall(f'GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n'.encode())
             body = b''
             while len(body) < 4096 and (chunk := s.recv(4096)):
@@ -131,9 +131,17 @@ def tunnel_outbounds():
     tun = json.loads(f.read_text(encoding='utf-8'))
     ips = [f'{p}.{random.randint(1, 254)}' if p.count('.') == 2 else f'{p}.{random.randint(0, 255)}.{random.randint(1, 254)}'
            for p in CFG['edge_prefixes'] for _ in range(2)]
-    with ThreadPoolExecutor(16) as pool:
-        timed = [(t, ip) for ip, t in zip(ips, pool.map(lambda ip: _edge_ok(ip, tun['host']), ips)) if t]
-    best = [ip for _, ip in sorted(timed)[:CFG['edge_pick']]] or [tun['host']]
+    good = STATE / 'good_ips.json'  # the last addresses that worked: a scan during a short outage finds nothing
+    for wait in (5, 12):  # a slow line fails the quick scan, so an empty one is repeated with more time
+        with ThreadPoolExecutor(16) as pool:
+            timed = [(t, ip) for ip, t in zip(ips, pool.map(lambda ip: _edge_ok(ip, tun['host'], wait), ips)) if t]
+        if timed:
+            break
+    best = [ip for _, ip in sorted(timed)[:CFG['edge_pick']]]
+    if best:
+        good.write_text(json.dumps(best), encoding='utf-8')
+    else:
+        best = (_j(good.read_text(encoding='utf-8')) if good.exists() else []) or [tun['host']]
     log(f'edge scan: {len(timed)}/{len(ips)} IPs answer; using {best}')
     outs = []
     for ip in best:

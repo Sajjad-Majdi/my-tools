@@ -60,6 +60,12 @@ def parse_batch(text: str) -> dict[str, Any]:
     return out
 
 
+def _spki() -> list[str]:
+    """Trust the one key of a local proxy that opens TLS itself (proxy_spki_file), and nothing else."""
+    f = config.get('proxy_spki_file', 'FLOW_PROXY_SPKI_FILE')
+    return ['--ignore-certificate-errors-spki-list=' + pathlib.Path(f).read_text().strip()] if f else []
+
+
 def _proxy_kw() -> dict:
     u = proxy.ensure()
     return {'proxy': {'server': u}} if u else {}
@@ -83,7 +89,7 @@ class Flow:
             self._pw = sync_playwright().start()
             self._ctx = self._pw.chromium.launch_persistent_context(
                 PROFILE, headless=self.headless, viewport={'width': 1280, 'height': 800}, **_proxy_kw(),
-                channel='chrome', args=['--password-store=basic'],
+                channel='chrome', args=['--password-store=basic', *_spki()],
                 ignore_default_args=['--no-sandbox'], accept_downloads=True)
             self._pg = self._ctx.pages[0] if self._ctx.pages else self._ctx.new_page()
             for i in range(4):
@@ -935,7 +941,8 @@ def _fetch(url: str, out: pathlib.Path, tries: int = 8) -> None:
     """Download a signed Flow URL through the proxy, resuming with Range after a dropped link."""
     import urllib.request
     pu = proxy.ensure()
-    op = urllib.request.build_opener(urllib.request.ProxyHandler({'https': pu, 'http': pu} if pu else {}))
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({'https': pu, 'http': pu} if pu else {}),
+                                     *([urllib.request.HTTPSHandler(context=__import__('ssl').create_default_context(cafile=proxy.CA))] if pu and proxy.CA else []))
     part = out.with_name(out.name + '.part')
     part.unlink(missing_ok=True)
     total = None

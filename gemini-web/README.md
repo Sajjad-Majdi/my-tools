@@ -51,3 +51,7 @@ Saved files are printed as `SAVED <path>`; exit code 1 means nothing was produce
 - If Google shows a CAPTCHA/IP block, solve it once in the login window (run `gweb.py login` again).
 - Image, video and music need the matching Gemini plan/quota (check `status`). Deep Research takes 5-15 minutes (`--timeout` default 1200 s).
 - Unofficial API: it can break when Google changes the site, and heavy use may put the account at risk of limits.
+
+## A local proxy that opens TLS itself
+
+Only for a proxy on your own PC with its own CA: set `proxy_ca` (`GWEB_PROXY_CA`) to a PEM bundle that holds the normal CAs and that CA, and `proxy_spki_file` (`GWEB_PROXY_SPKI_FILE`) to a text file with the base64 SHA-256 of the CA's public key. Nothing else is trusted.

@@ -25,6 +25,7 @@ XRAY = str(config.get('xray_path', 'FLOW_XRAY_PATH', 'xray.exe'))
 LINKS = pathlib.Path(str(config.get('proxy_links_file', 'FLOW_PROXY_LINKS', HERE / 'proxy_links.txt')))
 CONF = HERE / 'state' / 'xray.json'
 PIDF = HERE / 'state' / 'xray.pid'
+CA = config.get('proxy_ca', 'FLOW_PROXY_CA')   # bundle of CAs when the proxy opens TLS itself
 PORT = int(config.get('proxy_port', 'FLOW_PROXY_PORT', 10818))
 URL = f'http://127.0.0.1:{PORT}'
 
@@ -60,7 +61,7 @@ def _listening() -> bool:
 
 def _works(url: str | None = URL, limit: int | None = None) -> bool:
     """Flow answers 200 through `url` (None = direct) within `limit` seconds (default PROBE_S)."""
-    r = subprocess.run(['curl', '-s', '-o', 'NUL', '-m', str(limit or PROBE_S), *(['-x', url] if url else []),
+    r = subprocess.run(['curl', '-s', '-o', 'NUL', '-m', str(limit or PROBE_S), *(['-x', url] if url else []), *(['--cacert', CA, '--ssl-no-revoke'] if url and CA else []),
                         '-w', '%{http_code}', 'https://flow.google.com/'],
                        capture_output=True, text=True, creationflags=0x08000000)
     return r.stdout.strip() == '200'

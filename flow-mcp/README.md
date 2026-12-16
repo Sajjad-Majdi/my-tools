@@ -74,3 +74,7 @@ Secrets: `config.local.json`, `proxy_links.txt` (or the file `proxy_links_file` 
 - If a submit reply is lost, list the project's media before retrying, or you may be billed twice. `PUBLIC_ERROR_UNUSUAL_ACTIVITY` means Google flagged the browser: stop and wait.
 - Flow's UI changes can break the page-driven parts (generate, upload, upscale); plain RPC calls are steadier.
 - `dev/` holds RPC-mapping scratch scripts (not needed to run the tool); some read `FLOW_TEST_PROJECT`, `FLOW_TEST_MEDIA`, `FLOW_TEST_OUT` from the environment.
+
+## A local proxy that opens TLS itself
+
+Only for a proxy on your own PC with its own CA: set `proxy_ca` (`FLOW_PROXY_CA`) to a PEM bundle that holds the normal CAs and that CA, and `proxy_spki_file` (`FLOW_PROXY_SPKI_FILE`) to a text file with the base64 SHA-256 of the CA's public key. Nothing else is trusted.

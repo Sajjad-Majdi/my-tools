@@ -23,6 +23,7 @@ import argparse, asyncio, json, os, pathlib, sys, time
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import config, chrome_login
+CA = config.get("proxy_ca", "GWEB_PROXY_CA") or True   # bundle of CAs when the proxy opens TLS itself
 PROXY = config.get("proxy", "GWEB_PROXY") or None   # e.g. http://127.0.0.1:10808; none = direct
 os.environ.setdefault("GEMINI_COOKIE_PATH", str(HERE / "cookie_cache"))
 _OUT = pathlib.Path(str(config.get("out_dir", "GWEB_OUT_DIR", HERE / "out")))   # base folder for saved files
@@ -53,8 +54,13 @@ def ensure_cookies(force: bool = False) -> bool:
 async def _connect():
     from gemini_webapi import GeminiClient, set_log_level
     set_log_level("WARNING")
+    if PROXY and "//127.0.0.1" in PROXY:
+        # curl_cffi's safe redirects refuse every redirect when the proxy itself is on this PC
+        for n, m in list(sys.modules.items()):
+            if n.startswith("gemini_webapi") and hasattr(m, "CurlFollow"):
+                m.CurlFollow = type("Follow", (), {"SAFE": True})
     jar = json.loads((HERE / "cookies.json").read_text(encoding="utf-8-sig"))
-    c = GeminiClient(jar["__Secure-1PSID"], jar.get("__Secure-1PSIDTS", ""), proxy=PROXY)
+    c = GeminiClient(jar["__Secure-1PSID"], jar.get("__Secure-1PSIDTS", ""), proxy=PROXY, verify=CA)
     # all Google cookies, so a solved CAPTCHA in the login browser (GOOGLE_ABUSE_EXEMPTION) also clears the IP block here
     c.cookies = jar
     await c.init(timeout=600, auto_close=False, auto_refresh=True)
