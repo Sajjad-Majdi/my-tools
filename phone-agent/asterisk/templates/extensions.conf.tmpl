@@ -1,0 +1,25 @@
+[globals]
+PA_AS=127.0.0.1:${AS_PORT}
+
+[pa-inbound]
+exten => _[+0-9].,1,Goto(s,1)
+; v1 answers nothing. Never a plain Hangup() on an unanswered fork: it maps to 603, which cancels the
+; other branches (the home phone). 480 (cause 19) refuses only our branch.
+exten => s,1,UserEvent(PAInbound,Caller: ${CALLERID(num)})
+ same => n,Hangup(19)
+
+[pa-bridge]
+exten => s,1,Answer()
+ same => n,Set(JITTERBUFFER(adaptive)=120,1000,20)
+ same => n,AudioSocket(${PA_UUID},${PA_AS})
+ same => n,Hangup()
+exten => h,1,UserEvent(PAStats,PAUUID: ${PA_UUID},rxjitter: ${CHANNEL(rtcp,rxjitter)},rxploss: ${CHANNEL(rtcp,rxploss)},rtt: ${CHANNEL(rtcp,rtt)})
+
+[pa-test]
+exten => echo,1,Answer()
+ same => n,Echo()
+exten => play,1,Answer()
+ same => n,Wait(1)
+ same => n,Playback(${PA_TEST_FILE})
+ same => n,Wait(${PA_TEST_TAIL})
+ same => n,Hangup()

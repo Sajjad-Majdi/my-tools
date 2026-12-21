@@ -1,0 +1,56 @@
+# Copy to local/config.toml and edit. Every key is shown with its neutral default.
+# Env var NAMES go here; the secrets themselves live only in the environment.
+
+[paths]
+data_dir = "data"              # relative to the project folder
+
+[sip]
+host = "voip.asiatech.ir"
+port = 5060
+domain = ""                    # empty = same as host
+local_port = 5070              # our source port; never 5060
+bind_ip = "0.0.0.0"
+local_ip = ""                  # empty = detect the route address
+user_env = "ASIATECH_SIP_USER"
+password_env = "ASIATECH_SIP_PASSWORD"
+auth_user = ""                 # digest username; empty = the SIP user
+user_agent = "phone-agent"
+
+[live]
+model = "gemini-live-duplex-1"
+base_url = "wss://generativelanguage.googleapis.com"
+auth_header = "x-goog-api-key"
+token_env = "GEMINI_GATE_TOKEN"
+uplink_chunk_ms = 100
+
+[guard]
+allowed_numbers = []           # national form, e.g. "09..."; empty = nothing allowed
+allow_any_national = false
+premium_prefixes = ["0909", "909"]
+max_calls_per_hour = 6
+max_calls_per_day = 20
+max_sessions_per_day = 5
+
+[storage]
+keep_days = 30
+
+[ports]
+sip = 5114
+ami = 15038
+audiosocket = 19092
+
+[asterisk]
+moddir = "/usr/lib/x86_64-linux-gnu/asterisk/modules"
+datadir = "/usr/share/asterisk"
+reg_expires = 300
+run_dir = "~/.phone-agent/ast"
+
+[playout]
+policy = "trim"                # measured: one continuous stream with ~470 ms lead
+target_ms = 300
+soft_ms = 600
+max_ms = 1500
+hard_max_ms = 6000
+
+[agents]
+dirs = ["local/agents", "agents/examples"]

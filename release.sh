@@ -6,7 +6,7 @@
 #        bash release.sh flow-mcp   (one tool)
 set -euo pipefail
 cd "$(dirname "$0")"
-TOOLS="browser-bridge fastdesk tg-mcp claude-mods persian-guard idmdl flow-mcp gemini-web aparat ask-youtube"
+TOOLS="browser-bridge fastdesk tg-mcp claude-mods persian-guard idmdl flow-mcp gemini-web aparat ask-youtube phone-agent"
 [ $# -gt 0 ] && TOOLS="$*"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

@@ -1,0 +1,78 @@
+"""Agent files (spec 4.1) and the system_instruction builder."""
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from . import knobs
+
+HEADER_FA = (
+    "This is a live phone call. Speak only Persian unless the other person uses another language. "
+    "Say one or two short sentences at a time. Never claim to be human. "
+    "When the conversation is finished, say goodbye, then call end_call."
+)
+DISCLOSE = "In your first sentence, say briefly that you are the AI assistant of {owner}."
+START_IN = "The caller has just been connected. Greet them at once."
+START_OUT = ("You placed this call. Wait until the person says hello, then introduce yourself in one short sentence "
+             "and stop. If you hear nothing for three seconds, start speaking.")
+
+
+@dataclass
+class Agent:
+    name: str
+    description: str = ""
+    voice: str = ""
+    language: str = ""
+    disclose_ai: bool = True
+    owner: str = "the owner of this phone line"
+    backchannel: str = ""
+    interruption: str = ""
+    system_prompt: str = ""
+    ring_seconds: int = 8
+    allowed_callers: list = field(default_factory=list)
+    max_minutes: int = 10
+    idle_hangup_s: int = 30
+    tools: list = field(default_factory=lambda: ["end_call"])
+    share_number: bool = False
+
+
+def load(path: Path) -> Agent:
+    d = tomllib.loads(path.read_text(encoding="utf-8"))
+    inb, lim, tl = d.get("inbound", {}), d.get("limits", {}), d.get("tools", {})
+    return Agent(name=d.get("name", path.stem), description=d.get("description", ""), voice=d.get("voice", ""),
+                 language=d.get("language", ""), disclose_ai=d.get("disclose_ai", True),
+                 owner=d.get("owner", "the owner of this phone line"),
+                 backchannel=d.get("backchannel", ""), interruption=d.get("interruption", ""),
+                 system_prompt=d.get("system_prompt", ""), ring_seconds=inb.get("ring_seconds", 8),
+                 allowed_callers=inb.get("allowed_callers", []), max_minutes=lim.get("max_minutes", 10),
+                 idle_hangup_s=lim.get("idle_hangup_s", 30), tools=tl.get("enabled", ["end_call"]),
+                 share_number=d.get("share_number", False))
+
+
+def find(name: str, dirs: list[Path]) -> Agent:
+    for d in dirs:
+        p = d / f"{name}.toml"
+        if p.exists():
+            return load(p)
+    raise FileNotFoundError(f"agent '{name}' not found in {', '.join(str(d) for d in dirs)}")
+
+
+def build_prompt(agent: Agent, direction: str, other: str, task: str = "", now: datetime | None = None) -> str:
+    now = now or datetime.now()
+    parts = [HEADER_FA]
+    if agent.disclose_ai:
+        parts.append(DISCLOSE.format(owner=agent.owner))
+    number = (other or "unknown") if agent.share_number else "withheld"
+    facts = f"Call facts: direction {direction}; other number {number}; local time {now:%Y-%m-%d %H:%M}."
+    if direction == "outbound" and task:
+        facts += f" Your task: {task}"
+    parts.append(facts)
+    parts.append(START_IN if direction == "inbound" else START_OUT)
+    if agent.system_prompt.strip():
+        parts.append(agent.system_prompt.strip())
+    knob = knobs.block(agent.backchannel, agent.interruption)
+    if knob:
+        parts.append(knob)
+    return "\n\n".join(parts)

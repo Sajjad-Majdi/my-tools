@@ -1,0 +1,7 @@
+local/
+data/
+run/
+config.toml
+*.wav
+__pycache__/
+.venv/
