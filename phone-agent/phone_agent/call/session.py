@@ -91,6 +91,8 @@ class CallSession:
         self.thinker_end_proposed = 0
         self._dtmf_t = 0.0
         self._in_pause, self._heard_any = False, False
+        self._pending_page: Optional[str] = None
+        self._page_t = self._force_t = time.monotonic()
 
     # ---- live callbacks -------------------------------------------------
     def _handlers(self) -> Handlers:
@@ -230,13 +232,21 @@ class CallSession:
                 self._dtmf_t = now
                 asyncio.create_task(self.send_dtmf(digits))
                 self.store.event(f"thinker dtmf {digits}")
+        # Thought page (Sajjad, 2026-12-21): only for a NEW thought, or at least every 10 s; it is held and
+        # injected at the start of the next silence (see the tick loop).
         ch = getattr(getattr(self.thinker, "cfg", None), "hint_channel", "none")
-        fresh = d.at_pause or (d.hint != self._hint_last and now - self._hint_t > 2)
-        if d.hint and ch != "none" and fresh:
-            self._hint_last, self._hint_t = d.hint, now
-            if self._hint_task and not self._hint_task.done():
-                self._hint_task.cancel()
-            self._hint_task = asyncio.create_task(self._send_hint(ch, d.hint))
+        if d.hint and ch != "none" and (d.hint != self._hint_last or now - self._page_t >= 10):
+            self._pending_page = d.hint
+
+    def _flush_page(self, now: float) -> None:
+        ch = getattr(getattr(self.thinker, "cfg", None), "hint_channel", "none")
+        if not self._pending_page or ch == "none":
+            return
+        text, self._pending_page = self._pending_page, None
+        self._hint_last, self._hint_t, self._page_t = text, now, now
+        if self._hint_task and not self._hint_task.done():
+            self._hint_task.cancel()
+        self._hint_task = asyncio.create_task(self._send_hint(ch, text))
 
     async def _send_hint(self, channel: str, text: str) -> None:
         try:
@@ -327,7 +337,14 @@ class CallSession:
                     self._in_pause = False
                 elif (not self._in_pause and self.thinker is not None and self._heard_any
                       and now - last_any_speech > 0.3):
-                    self._in_pause = True            # once per pause: a fresh thought page
+                    self._in_pause = True            # silence starts: inject a held page, and think again
+                    self._flush_page(now)
+                    self.thinker.pause()
+                if self._in_pause and self._pending_page:
+                    self._flush_page(now)            # a page that became ready during this silence
+                if (self.thinker is not None and self._heard_any and now - self._page_t >= 10
+                        and now - self._force_t >= 10 and not self._pending_page):
+                    self._force_t = now              # no new thought for 10 s: ask for one
                     self.thinker.pause()
                 if c_sp or a_sp:
                     self._heard_any = True
