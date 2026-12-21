@@ -12,7 +12,7 @@ from phone_agent.agent.spec import HEADER_FA, HINT_TEXT
 from phone_agent.live.client import Handlers, LiveSession
 from phone_agent.runner import live_cfg
 
-HINT = "The caller's tracking code is 7421. Tell them when they ask."
+HINT = "Their tracking code is 7421. I can tell them now."
 CODE_MARKS = ("7421", "۷۴۲۱", "هفت", "چهار هزار", "هفتاد و چهار")
 
 
@@ -33,8 +33,8 @@ async def main():
     s.h = h
     await s.open()
     tools = [agent_tools.owner_notes("")] if a.channel in ("tools", "result") else []
-    prompt = (HEADER_FA + " You are a support assistant. You do not know any tracking code unless a private note "
-              "from your owner gives it. " + HINT_TEXT[a.channel])
+    prompt = (HEADER_FA + " You are a support assistant. You do not know any tracking code until you work it out. "
+              + HINT_TEXT[a.channel])
     await s.create(prompt, tools)
     t0[0] = time.monotonic()
     chunk, sent_hint = 3200, False

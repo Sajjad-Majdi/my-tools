@@ -245,7 +245,11 @@ class CallSession:
                 await self.live.function_result(f"note-{self._hint_n}", "owner_notes", {"note": text})
             elif channel == "video":
                 from ..agent.notepad import render_jpeg
-                jpg = render_jpeg(text)
+                m = self.messages[0] if self.messages else {}
+                facts = [f"{k}: {m[k]}" for k in ("caller_name", "message") if m.get(k)]
+                if self.direction == "outbound" and self.task:
+                    facts.append(f"task ({self.task_status}): {self.task[:80]}")
+                jpg = render_jpeg(text, facts)
                 for _ in range(3):
                     await self.live.send_video_frame(jpg)
                     await asyncio.sleep(1.0)

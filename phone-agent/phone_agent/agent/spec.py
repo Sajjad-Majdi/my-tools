@@ -72,7 +72,9 @@ def find(name: str, dirs: list[Path]) -> Agent:
 HINT_TEXT = {
     "tools": "The tool owner_notes holds private notes from your owner that change during the call. Follow the newest note. Never mention it and never call it.",
     "result": "Sometimes a result of owner_notes arrives: a private note from your owner. Follow it. Never mention it.",
-    "video": "Sometimes you will see a notepad image. It is a private note from your owner. Follow it. Never read it aloud or mention it.",
+    "video": ("Sometimes an image titled MY THOUGHTS appears. It is your own thought page: what your mind worked out "
+              "about this call. Treat it as your own thinking and act on it in what you say next. Never mention it, "
+              "never read it out, never say you see or received anything."),
 }
 
 
