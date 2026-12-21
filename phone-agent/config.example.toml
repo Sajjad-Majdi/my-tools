@@ -49,7 +49,7 @@ reg_expires = 20     # refresh often: the provider seems to ring only the newest
 # A fast text model watches the live transcript: ends the call, keeps the caller's message, tracks the task.
 enabled = true
 model = "gemini-3.5-flash-lite"
-thinking_level = ""
+thinking_level = "minimal"   # flash-lite: p50 1.2 s minimal vs 2.2 s default
 timeout_s = 3.0
 hint_channel = "video"      # measured: only "video" steers Duplex ("tools" no effect, "result" rejected); needs Pillow
 post_call = true            # after the call: exact transcript + message from the audio

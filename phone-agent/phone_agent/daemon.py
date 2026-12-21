@@ -119,6 +119,10 @@ class Daemon:
                 meta["messages"] = [pc["message"]]
                 meta["summary"] = pc.get("summary", "")
                 meta["post_model"] = pc.get("model")
+                try:
+                    (store.dir / "call.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                except OSError:
+                    pass
             if not meta.get("messages"):   # neither pass gave a message: read it from the live transcript
                 summ = await asyncio.to_thread(notify.summarize, self.cfg, store.dir)
                 if summ:
