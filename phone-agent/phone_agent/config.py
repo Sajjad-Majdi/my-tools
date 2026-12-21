@@ -54,6 +54,7 @@ DEFAULTS: dict[str, Any] = {
     "answer": {
         "agent": "secretary-fa",
         "max_per_day": 20,     # free Live tier: 5 sessions per key per day
+        "reg_expires": 20,     # the core seems to ring only the newest binding (the ONT refreshes ~every 10 min)
     },
     "thinker": {
         "enabled": True,

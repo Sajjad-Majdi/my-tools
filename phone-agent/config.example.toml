@@ -43,6 +43,7 @@ control = 19093      # answer daemon control port (127.0.0.1)
 [answer]
 agent = "secretary-fa"
 max_per_day = 20     # free Live tier: 5 sessions per key per day
+reg_expires = 20     # refresh often: the provider seems to ring only the newest registration of the number
 
 [thinker]
 # A fast text model watches the live transcript: ends the call, keeps the caller's message, tracks the task.

@@ -84,7 +84,8 @@ class Job:
 
     async def __aenter__(self):
         prune(self.data, int(C.get(self.cfg, "storage.keep_days", 30)))
-        await self.ast.start(register=self.register, reg_expires=int(C.get(self.cfg, "asterisk.reg_expires", 300)),
+        exp = int(C.get(self.cfg, "answer.reg_expires", 20) if self.daemon else C.get(self.cfg, "asterisk.reg_expires", 300))
+        await self.ast.start(register=self.register, reg_expires=exp,
                              daemon=self.daemon, ring_s=self.ring_s)
         await self.ami.connect("pa", self.ast.ami_secret)
         try:   # AMI comes up before the dialplan and PJSIP finish loading

@@ -49,9 +49,26 @@ class Daemon:
                 # open the model socket during the ring (~1-2 s saved), so the greeting comes first
                 pre = asyncio.ensure_future(self._open_live())
                 self.router.handlers[u] = lambda conn, c=caller, p=pre: self._inbound(conn, c, p)
+                asyncio.ensure_future(self._missed_watch(u, caller, pre))
         if ev.get("Event") == "Registry":
             self.registered = ev.get("Status", self.registered)
             log.info("registration: %s", self.registered)
+
+    async def _missed_watch(self, u: str, caller: str, pre) -> None:
+        """Hung up during the ring: close the pre-opened model socket and tell the owner about the missed call."""
+        await asyncio.sleep(self.agent.ring_seconds + 12)
+        if self.router.handlers.pop(u, None) is None:
+            return   # the call was answered
+        try:
+            live = await asyncio.wait_for(pre, 1) if not pre.done() else pre.result()
+            await live.close()
+        except Exception:
+            pass
+        log.info("missed call from %s (hung up while ringing)", caller)
+        import html, time as _t
+        text = (f"<b>تماس بی‌پاسخ با خط خونه:</b>\nشماره: {html.escape(caller or 'نامشخص')}\n"
+                f"ساعت: {_t.strftime('%H:%M')}\nقبل از جواب دادن منشی قطع کرد.")
+        await asyncio.to_thread(notify.send, self.cfg, text)
 
     async def _open_live(self) -> LiveSession:
         live = LiveSession(live_cfg(self.cfg, self.agent))
