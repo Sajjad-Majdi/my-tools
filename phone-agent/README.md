@@ -90,6 +90,8 @@ Call folders: `data/calls/<time>_<in|out>_<id>/` with `audio.wav`, `transcript.j
    Outbound calls do not need it (replies and RTP we start ourselves pass).
 3. Start it hidden: `answer-hidden.vbs` (runs `answer-bg.cmd`, log and exit code in `data/daemon/`).
    For start at login, put a `.vbs` with the absolute path of `answer-bg.cmd` in the Startup folder.
+   It starts again after a crash or when there is no network yet at boot (20 s, later 60 s; `data/daemon/restarts.log`);
+   a clean stop (`pkill -TERM -f "phone_agent answer"` inside WSL) ends it. A second copy exits at once.
 4. Test without a phone: `scripts/fake-inbound.sh` (inside WSL) pushes a fake incoming call into the daemon.
    `scripts/reload-dialplan.sh` reloads a changed dialplan without dropping the registration.
 

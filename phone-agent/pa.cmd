@@ -5,7 +5,7 @@ rem PA_HOST_IP = this PC's source address towards the SIP server; Asterisk in WS
 rem router's SIP ALG can rewrite the addresses as it does for a client running on Windows itself.
 setlocal
 for %%V in (ASIATECH_SIP_USER ASIATECH_SIP_PASSWORD GEMINI_GATE_TOKEN PA_TG_TOKEN PA_TG_API_ROOT) do (
-  for /f "tokens=2,*" %%A in ('reg query HKCU\Environment /v %%V 2^>nul ^| find "%%V"') do set "%%V=%%B"
+  for /f "tokens=2,*" %%A in ('%SystemRoot%\System32\reg.exe query HKCU\Environment /v %%V 2^>nul ^| %SystemRoot%\System32\find.exe "%%V"') do set "%%V=%%B"
 )
 if not defined PA_SIP_HOST set "PA_SIP_HOST=voip.asiatech.ir"
 for /f %%I in ('powershell -NoProfile -Command "$a=[Net.Dns]::GetHostAddresses($env:PA_SIP_HOST)|?{$_.AddressFamily -eq 'InterNetwork'}|select -First 1; (Find-NetRoute -RemoteIPAddress $a.IPAddressToString)[0].IPAddress"') do set "PA_HOST_IP=%%I"
