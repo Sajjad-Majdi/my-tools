@@ -59,6 +59,7 @@ DEFAULTS: dict[str, Any] = {
         "telegram_token_env": "PA_TG_TOKEN",
         "telegram_api_root_env": "PA_TG_API_ROOT",
         "telegram_chat_id": "",
+        "summary_model": "gemini-flash-latest",   # reads "who and what" from the transcript after each call
     },
     "asterisk": {
         "moddir": "/usr/lib/x86_64-linux-gnu/asterisk/modules",

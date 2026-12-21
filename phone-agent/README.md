@@ -63,6 +63,10 @@ Call folders: `data/calls/<time>_<in|out>_<id>/` with `audio.wav`, `transcript.j
 - A SIP message whose Via carries the PC's LAN address with a port that differs from the real source port makes
   the router's SIP ALG lose every reply, and that local port stays dead for a while: never set external addresses
   by hand; use mirrored networking and a fresh port if one goes silent.
+- The Asiatech core rejects every incoming call before it rings (no INVITE sent anywhere) while a binding carries
+  Asterisk's `;line=` Contact parameter: registration uses `line=no` and identifies the server by IP.
+- gemini-live-duplex-1 often skips tool calls (googleapis/python-genai#3577; 0 function_call in all our calls), so
+  hang-up uses goodbye detection and the caller's message is read from the transcript by a text model.
 - First real calls (mirrored mode): two-way audio, RTP jitter 0, loss 0; the model's reply delay is about
   1.5 to 2 s; the agent ended the call itself after a goodbye.
 - Duplex: `interaction.created` arrives only after audio starts flowing; JSON events may come in binary frames;
@@ -74,9 +78,13 @@ Call folders: `data/calls/<time>_<in|out>_<id>/` with `audio.wav`, `transcript.j
 
 1. Set `[notify] telegram_chat_id` in `local/config.toml`, and user env vars `PA_TG_TOKEN` (bot token) and,
    if the Bot API is filtered, `PA_TG_API_ROOT` (a relay root). Test: `scripts/notify-test.py`.
-2. Start it hidden: `answer-hidden.vbs` (runs `answer-bg.cmd`, log and exit code in `data/daemon/`).
+2. Mirrored WSL blocks unsolicited inbound traffic (Hyper-V firewall, default inbound Block), so incoming
+   INVITEs never reach Asterisk until one rule allows them (admin PowerShell, once):
+   `New-NetFirewallHyperVRule -Name PhoneAgent-SIP-In -DisplayName "Phone agent SIP in" -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol UDP -LocalPorts <ports.sip> -RemoteAddresses <SIP server IP> -Action Allow`
+   Outbound calls do not need it (replies and RTP we start ourselves pass).
+3. Start it hidden: `answer-hidden.vbs` (runs `answer-bg.cmd`, log and exit code in `data/daemon/`).
    For start at login, put a `.vbs` with the absolute path of `answer-bg.cmd` in the Startup folder.
-3. Test without a phone: `scripts/fake-inbound.sh` (inside WSL) pushes a fake incoming call into the daemon.
+4. Test without a phone: `scripts/fake-inbound.sh` (inside WSL) pushes a fake incoming call into the daemon.
    `scripts/reload-dialplan.sh` reloads a changed dialplan without dropping the registration.
 
 Every agent's prompt says the person on the line is never the owner: it does only the task of the call, refuses

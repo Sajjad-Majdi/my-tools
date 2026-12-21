@@ -45,12 +45,19 @@ class Daemon:
             u, caller = ev.get("PAUUID", ""), ev.get("Caller", "")
             if u and u != "none":
                 log.info("incoming call from %s", caller)
-                self.router.handlers[u] = lambda conn, c=caller: self._inbound(conn, c)
+                # open the model socket during the ring (~1-2 s saved), so the greeting comes first
+                pre = asyncio.ensure_future(self._open_live())
+                self.router.handlers[u] = lambda conn, c=caller, p=pre: self._inbound(conn, c, p)
         if ev.get("Event") == "Registry":
             self.registered = ev.get("Status", self.registered)
             log.info("registration: %s", self.registered)
 
-    async def _inbound(self, conn: audiosocket.AudioSocketConn, caller: str):
+    async def _open_live(self) -> LiveSession:
+        live = LiveSession(live_cfg(self.cfg, self.agent))
+        await asyncio.wait_for(live.open(), 8)
+        return live
+
+    async def _inbound(self, conn: audiosocket.AudioSocketConn, caller: str, pre=None):
         now = time.time()
         self.calls_today = [t for t in self.calls_today if now - t < 86400]
         if len(self.calls_today) >= self.max_per_day or self.busy.locked():
@@ -60,11 +67,17 @@ class Daemon:
         async with self.busy:
             self.active = "inbound"
             store = CallStore(C.data_dir(self.cfg), "inbound")
-            live = LiveSession(live_cfg(self.cfg, self.agent))
+            live = None
             try:
-                await asyncio.wait_for(live.open(), 8)
+                live = await pre if pre is not None else await self._open_live()
             except Exception as e:
                 store.event(f"live open failed: {e}")
+            if live is None or live.ended.is_set():
+                live = LiveSession(live_cfg(self.cfg, self.agent))
+                try:
+                    await asyncio.wait_for(live.open(), 8)
+                except Exception as e:
+                    store.event(f"live open failed again: {e}")
             sess = CallSession(conn, live, self.agent, store, "inbound", caller, "", call_opts(self.cfg, None))
             meta: dict = {}
             try:
@@ -75,6 +88,10 @@ class Daemon:
             finally:
                 self.active = ""
             meta["caller"] = caller
+            if not meta.get("messages"):   # the Duplex model often skips tool calls: read the message from the transcript
+                summ = await asyncio.to_thread(notify.summarize, self.cfg, store.dir)
+                if summ:
+                    meta["messages"] = [summ]
             ok = await asyncio.to_thread(notify.send, self.cfg, notify.inbound_text(caller, meta, store.dir))
             store_note = "sent" if ok else "kept for retry"
             log.info("call from %s ended (%s); Telegram notice %s", caller, meta.get("end_cause"), store_note)

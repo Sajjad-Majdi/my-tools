@@ -36,7 +36,7 @@ class CallOptions:
     hard_max_ms: int = 6000
     uplink_chunk_ms: int = 100
     yield_window_s: float = 0.6
-    farewell_silence_s: float = 4.0
+    farewell_silence_s: float = 2.5
     reconnect_wait_s: float = 5.0
     max_minutes: Optional[int] = None
     soft_ms: int = 600
@@ -73,6 +73,7 @@ class CallSession:
         self.latency_ms: list[int] = []
         self._await_reply_since: Optional[float] = None
         self._farewell_t: Optional[float] = None
+        self._caller_bye = False
         self._end_call_requested = False
         self._tr_start: dict[str, int] = {}
         self.t_answer = datetime.now()
@@ -117,7 +118,11 @@ class CallSession:
         if role == "agent" and FAREWELL.search(text or ""):
             self._farewell_t = time.monotonic()
         elif role == "caller" and (text or "").strip():
-            self._farewell_t = None   # the caller kept talking after a goodbye: not the end
+            if FAREWELL.search(text or ""):
+                self._caller_bye = True     # both said goodbye: end soon (the model rarely calls end_call)
+            else:
+                self._farewell_t = None     # the caller kept talking after a goodbye: not the end
+                self._caller_bye = False
 
     async def _on_tool(self, cid: str, name: str, args: dict) -> dict:
         self.store.event(f"tool {name} {args}")
@@ -270,8 +275,8 @@ class CallSession:
                     self._finish_soon("max_time")
                 elif now - last_any_speech > self.agent.idle_hangup_s:
                     self._finish_soon("idle")
-                elif (self._farewell_t and not self._end_call_requested
-                      and now - self._farewell_t > 0 and now - last_any_speech > self.opts.farewell_silence_s):
+                elif (self._farewell_t and not self._end_call_requested and self.playout.depth_ms() == 0
+                      and now - last_any_speech > (1.2 if self._caller_bye else self.opts.farewell_silence_s)):
                     self._finish_soon("agent_end_inferred")
                 elif self.live.ended.is_set() and not self.ending.is_set():
                     self._finish_soon("error")

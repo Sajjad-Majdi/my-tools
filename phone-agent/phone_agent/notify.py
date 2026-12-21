@@ -13,6 +13,7 @@ import html
 import json
 import logging
 import os
+import socket
 import time
 import urllib.request
 from pathlib import Path
@@ -20,6 +21,18 @@ from pathlib import Path
 from . import config as C
 
 log = logging.getLogger("phone_agent.notify")
+
+# WSL mirrored networking: IPv6 connects can hang until timeout. Prefer IPv4 for these plain HTTPS calls.
+_orig_getaddrinfo = socket.getaddrinfo
+
+
+def _ipv4_first(*a, **k):
+    res = _orig_getaddrinfo(*a, **k)
+    v4 = [r for r in res if r[0] == socket.AF_INET]
+    return v4 or res
+
+
+socket.getaddrinfo = _ipv4_first
 
 
 def _send(cfg: dict, text: str) -> bool:
@@ -58,6 +71,47 @@ def send(cfg: dict, text: str) -> bool:
     elif pending.exists():
         pending.unlink()
     return not left
+
+
+SUMMARY_PROMPT = (
+    "Below is the transcript of a phone call that a secretary answered for its owner. Return JSON with: "
+    "caller_name (who called, as they said it, or empty), message (what they want from the owner, one or two "
+    "short Persian sentences, or empty if nothing), callback_number (only if they gave one), urgent (true/false). "
+    "Use only what the caller said.\n\n")
+
+
+def summarize(cfg: dict, folder: Path) -> dict | None:
+    """Who called and what they want, from transcript.jsonl, by a text model (config notify.summary_model)."""
+    model = C.get(cfg, "notify.summary_model", "")
+    token = C.env_value(cfg, "live.token_env") or ""
+    p = folder / "transcript.jsonl"
+    if not model or not token or not p.exists():
+        return None
+    lines = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        lines.append(f"{'caller' if r.get('role') == 'caller' else 'secretary'}: {r.get('text', '')}")
+    if not any(l.startswith("caller:") for l in lines):
+        return None
+    base = C.get(cfg, "live.base_url").replace("wss://", "https://").replace("ws://", "http://").rstrip("/")
+    body = json.dumps({"contents": [{"role": "user", "parts": [{"text": SUMMARY_PROMPT + "\n".join(lines)}]}],
+                       "generationConfig": {"responseMimeType": "application/json", "temperature": 0}}).encode()
+    req = urllib.request.Request(f"{base}/v1beta/models/{model}:generateContent", body,
+                                 headers={"Content-Type": "application/json", "User-Agent": "phone-agent/1.0",
+                                          C.get(cfg, "live.auth_header", "x-goog-api-key"): token})
+    try:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=40) as r:
+            d = json.load(r)
+        out = json.loads(d["candidates"][0]["content"]["parts"][0]["text"])
+        if isinstance(out, list):
+            out = out[0] if out else {}
+        return {k: out.get(k) for k in ("caller_name", "message", "callback_number", "urgent")} if out else None
+    except Exception as e:
+        log.warning("summary failed: %s", type(e).__name__)
+        return None
 
 
 def _caller_lines(folder: Path, limit: int = 8) -> list[str]:
