@@ -21,7 +21,8 @@ from .audio import audiosocket
 from .call.session import CallSession
 from .call.store import CallStore
 from .live.client import LiveSession
-from .runner import CallRouter, Job, agent_dirs, call_opts, live_cfg, place_call
+from .agent.thinker import ThinkerConfig, post_call
+from .runner import CallRouter, Job, agent_dirs, call_opts, live_cfg, make_thinker, place_call
 
 log = logging.getLogger("phone_agent.daemon")
 
@@ -79,6 +80,7 @@ class Daemon:
                 except Exception as e:
                     store.event(f"live open failed again: {e}")
             sess = CallSession(conn, live, self.agent, store, "inbound", caller, "", call_opts(self.cfg, None))
+            sess.thinker = make_thinker(self.cfg, self.agent, "inbound", "", store, sess._on_decision)
             meta: dict = {}
             try:
                 meta = await sess.run()
@@ -88,7 +90,19 @@ class Daemon:
             finally:
                 self.active = ""
             meta["caller"] = caller
-            if not meta.get("messages"):   # the Duplex model often skips tool calls: read the message from the transcript
+            # after the call: exact transcript + message from the audio (best source), at most ~2 minutes
+            tok = C.env_value(self.cfg, "live.token_env") or ""
+            try:
+                pc = await asyncio.wait_for(asyncio.to_thread(
+                    post_call, ThinkerConfig.from_cfg(self.cfg), C.get(self.cfg, "live.base_url"),
+                    C.get(self.cfg, "live.auth_header", "x-goog-api-key"), tok, store.dir), 150)
+            except asyncio.TimeoutError:
+                pc = None
+            if pc and any((pc.get("message") or {}).get(k) for k in ("caller_name", "message")):
+                meta["messages"] = [pc["message"]]
+                meta["summary"] = pc.get("summary", "")
+                meta["post_model"] = pc.get("model")
+            if not meta.get("messages"):   # neither pass gave a message: read it from the live transcript
                 summ = await asyncio.to_thread(notify.summarize, self.cfg, store.dir)
                 if summ:
                     meta["messages"] = [summ]

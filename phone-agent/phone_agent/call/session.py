@@ -55,6 +55,8 @@ class CallSession:
     opts: CallOptions = field(default_factory=CallOptions)
     send_dtmf: Optional[Callable[[str], Awaitable[None]]] = None
     reopen: Optional[Callable[[str], Awaitable[LiveSession]]] = None   # pin -> new socket (reconnect)
+    thinker: Optional[object] = None        # agent.thinker.Thinker; never in the audio path
+    plan: str = ""                          # outbound call plan from the thinker model
 
     def __post_init__(self):
         self.playout = Playout(self.opts.playout_policy, self.opts.target_ms, self.opts.max_ms, self.opts.hard_max_ms,
@@ -82,11 +84,18 @@ class CallSession:
                       "uplink_send_failures": 0, "worst_tick_late_ms": 0}
         self._last_push_t = 0.0
         self.messages: list[dict] = []
+        self.task_status, self.task_result = "open", ""
+        self._hint_last, self._hint_t, self._hint_n = "", 0.0, 0
+        self._hint_task: Optional[asyncio.Task] = None
+        self._tools_base: list = []
+        self.thinker_end_proposed = 0
+        self._dtmf_t = 0.0
 
     # ---- live callbacks -------------------------------------------------
     def _handlers(self) -> Handlers:
         return Handlers(on_created=self._on_created, on_audio_start=self._on_audio_start, on_audio=self._on_audio,
                         on_audio_stop=self._on_audio_stop, on_transcript=self._on_transcript,
+                        on_transcript_delta=self._on_transcript_delta,
                         on_function_call=self._on_tool, on_reconnect=self._on_reconnect,
                         on_error=self._on_error, on_end=self._on_end)
 
@@ -111,10 +120,16 @@ class CallSession:
             self.playout.server_boundary(sid, self._caller_recent())
         self.store.event(f"audio.stop {sid} depth={self.playout.depth_ms()}ms")
 
+    def _on_transcript_delta(self, source: str, tid: str, text: str):
+        if self.thinker is not None:
+            self.thinker.feed("caller" if source == "user" else "agent", tid, text, False)
+
     def _on_transcript(self, source: str, tid: str, text: str):
         role = "caller" if source == "user" else "agent"
         now = self.store.ms()
         self.store.transcript(role, text, self._tr_start.pop(tid, now), now)
+        if self.thinker is not None:
+            self.thinker.feed(role, tid, text, True)
         if role == "agent" and FAREWELL.search(text or ""):
             self._farewell_t = time.monotonic()
         elif role == "caller" and (text or "").strip():
@@ -174,21 +189,81 @@ class CallSession:
             self.end_cause = cause
         self.ending.set()
 
-    async def _end_after_playout(self, cause: str):
+    async def _end_after_playout(self, cause: str, cancel_on_caller: bool = False):
         """End only after the goodbye is played: queue empty AND no model audio for 0.8 s (deadline 10 s)."""
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
+            if cancel_on_caller and self.caller_meter.speaking:
+                self.store.event(f"{cause} cancelled: the caller spoke")
+                return
             if self.playout.depth_ms() == 0 and time.monotonic() - self._last_push_t > 0.8:
                 break
             await asyncio.sleep(0.05)
-        await asyncio.sleep(1.0)   # the phone network still carries the last words: wait before hanging up
+        t_end = time.monotonic() + 1.0   # the phone network still carries the last words: wait before hanging up
+        while time.monotonic() < t_end:
+            if cancel_on_caller and self.caller_meter.speaking:
+                self.store.event(f"{cause} cancelled: the caller spoke")
+                return
+            await asyncio.sleep(0.05)
         self._finish_soon(cause)
+
+    # ---- thinker decisions (event loop, no I/O here; sends run as tasks) --------------------------
+    def _on_decision(self, d) -> None:
+        if d.message and d.message != (self.messages[0] if self.messages else None):
+            self.messages = [d.message]
+            self.store.note(f"thinker message: {d.message}")
+        self.task_status = d.task_status or self.task_status
+        self.task_result = d.task_result or self.task_result
+        self.store.event(f"thinker {d.ms} ms action={d.action}{' hint' if d.hint else ''}")
+        now = time.monotonic()
+        if d.action == "end_call" and not self.ending.is_set() and not self._end_call_requested:
+            if not self.caller_meter.spoke_within(now, 1.2):
+                self._end_call_requested = True
+                self.thinker_end_proposed += 1
+                self.store.event(f"thinker end_call: {d.end_reason[:80]}")
+                task = asyncio.create_task(self._end_after_playout("thinker_end", cancel_on_caller=True))
+                task.add_done_callback(lambda t: setattr(self, "_end_call_requested", self.ending.is_set()))
+        elif d.action == "send_dtmf" and self.direction == "outbound" and self.send_dtmf:
+            digits = re.sub(r"[^0-9*#]", "", d.dtmf)[:8]
+            if digits and now - self._dtmf_t > 2:
+                self._dtmf_t = now
+                asyncio.create_task(self.send_dtmf(digits))
+                self.store.event(f"thinker dtmf {digits}")
+        ch = getattr(getattr(self.thinker, "cfg", None), "hint_channel", "none")
+        if d.hint and ch != "none" and d.hint != self._hint_last and now - self._hint_t > 2:
+            self._hint_last, self._hint_t = d.hint, now
+            if self._hint_task and not self._hint_task.done():
+                self._hint_task.cancel()
+            self._hint_task = asyncio.create_task(self._send_hint(ch, d.hint))
+
+    async def _send_hint(self, channel: str, text: str) -> None:
+        try:
+            self._hint_n += 1
+            if channel == "tools":
+                await self.live.update_tools(self._tools_base + [agent_tools.owner_notes(text)])
+            elif channel == "result":
+                await self.live.function_result(f"note-{self._hint_n}", "owner_notes", {"note": text})
+            elif channel == "video":
+                from ..agent.notepad import render_jpeg
+                jpg = render_jpeg(text)
+                for _ in range(3):
+                    await self.live.send_video_frame(jpg)
+                    await asyncio.sleep(1.0)
+            self.store.event(f"hint {channel} {len(text)} chars")
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            self.store.event(f"hint {channel} failed: {e}")
 
     # ---- main -----------------------------------------------------------
     async def run(self) -> dict:
         self.live.h = self._handlers()
         tools = agent_tools.declarations(self.agent.tools, open_inbound="*" in self.agent.allowed_callers)
-        prompt = build_prompt(self.agent, self.direction, self.other, self.task)
+        ch = getattr(getattr(self.thinker, "cfg", None), "hint_channel", "none") if self.thinker else "none"
+        self._tools_base = list(tools)
+        if ch in ("tools", "result"):
+            tools = tools + [agent_tools.owner_notes("")]
+        prompt = build_prompt(self.agent, self.direction, self.other, self.task, hint_channel=ch, plan=self.plan)
         pump = asyncio.create_task(self.conn.pump())
         sender = asyncio.create_task(self._uplink_sender())
         max_s = 60 * (self.opts.max_minutes or self.agent.max_minutes)
@@ -196,6 +271,7 @@ class CallSession:
         next_t = t0
         last_any_speech = t0
         next_stat = t0 + 1.0
+        think = asyncio.create_task(self.thinker.run()) if self.thinker is not None else None
         try:
             try:
                 await self.live.create(prompt, tools)
@@ -283,6 +359,12 @@ class CallSession:
                 next_t += TICK
                 await asyncio.sleep(max(0.0, next_t - time.monotonic()))
         finally:
+            if think is not None:
+                think.cancel()
+                try:
+                    await self.thinker.close()
+                except Exception:
+                    pass
             sender.cancel()
             if not self.conn.closed.is_set():
                 await self.conn.hangup()
@@ -304,6 +386,9 @@ class CallSession:
             "uplink_chunks": self.chunks_sent, "latency_ms": self.latency_ms, "usage": self.live.usage,
             "silence_dropped_ms": self.playout.silence_dropped_ms, "max_depth_ms": self.playout.max_depth_ms,
             "audiosocket_drops": self.conn.drops, "messages": self.messages, **self.stats,
+            "task_status": self.task_status, "task_result": self.task_result,
+            "thinker": ({**self.thinker.summary(), "end_proposed": self.thinker_end_proposed,
+                         "hints_sent": self._hint_n} if self.thinker is not None else None),
         }
         try:
             self.store.finish(meta)

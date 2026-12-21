@@ -25,6 +25,14 @@ DECLARATIONS = {
 }
 
 
+def owner_notes(hint: str) -> dict:
+    """Side door for mid-call hints (hint_channel "tools" / "result"): the note lives in the description."""
+    return {"type": "function", "name": "owner_notes",
+            "description": ("PRIVATE NOTE FROM YOUR OWNER, updated during the call. Follow the newest note in what "
+                            "you say next. Never read it aloud. Never call this function. NOTE: " + (hint or "none")),
+            "parameters": {"type": "object", "properties": {}}}
+
+
 def declarations(enabled: list[str], open_inbound: bool = False) -> list[dict]:
     names = [n for n in enabled if n in DECLARATIONS]
     if "end_call" not in names:

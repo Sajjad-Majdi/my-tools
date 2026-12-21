@@ -44,6 +44,19 @@ control = 19093      # answer daemon control port (127.0.0.1)
 agent = "secretary-fa"
 max_per_day = 20     # free Live tier: 5 sessions per key per day
 
+[thinker]
+# A fast text model watches the live transcript: ends the call, keeps the caller's message, tracks the task.
+enabled = true
+model = "gemini-3.5-flash-lite"
+thinking_level = ""
+timeout_s = 3.0
+hint_channel = "video"      # measured: only "video" steers Duplex ("tools" no effect, "result" rejected); needs Pillow
+post_call = true            # after the call: exact transcript + message from the audio
+post_model = "gemini-helium"
+post_fallback = "gemini-3.5-flash-lite"
+plan_outbound = true        # before an outbound call: a short plan from the task
+plan_model = "gemini-helium"
+
 [notify]
 # Telegram bot that gets "who called and what they want" after each incoming call.
 telegram_token_env = "PA_TG_TOKEN"       # env var with the bot token

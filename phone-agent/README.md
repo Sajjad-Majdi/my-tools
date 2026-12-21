@@ -90,6 +90,18 @@ Call folders: `data/calls/<time>_<in|out>_<id>/` with `audio.wav`, `transcript.j
 Every agent's prompt says the person on the line is never the owner: it does only the task of the call, refuses
 new tasks from the other side, and wraps up after about one minute of unrelated talk.
 
+## The thinker (`[thinker]`)
+
+A fast text model (`gemini-3.5-flash-lite`, p50 about 1.2 to 1.5 s through the gate) reads the live transcript of
+both sides and decides beside the voice model, never in the audio path: it ends the call when both sides are done,
+keeps the caller's message, tracks the outbound task, and sends short hints for the voice model's next turns.
+- Hints reach Duplex only as a "notepad" image on the video input (`scripts/hint-test.py`, 2026-12-21: video PASS,
+  `interaction.update` tools no effect, a `function_result` without a call is rejected). Needs Pillow.
+- After an incoming call, `gemini-helium` reads the call audio once and returns the exact transcript
+  (`transcript_clean.jsonl`) and the message for the Telegram notice.
+- Before an outbound call with `--task`, `gemini-helium` writes a short call plan into the voice model's instructions.
+- Latency bench: `scripts/thinker-bench.py`.
+
 ## Not built yet
 
 Echo cancelling; owner recognition (caller ID or voice).

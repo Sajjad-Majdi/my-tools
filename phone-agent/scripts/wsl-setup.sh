@@ -26,6 +26,6 @@ systemd=false
 appendWindowsPath=false
 CONF
 sudo -u pa python3 -m venv /home/pa/venv
-sudo -u pa /home/pa/venv/bin/pip install -q -i "$PIP_INDEX" websockets numpy soxr scipy
+sudo -u pa /home/pa/venv/bin/pip install -q -i "$PIP_INDEX" websockets numpy soxr scipy pillow
 asterisk -V
 /home/pa/venv/bin/python -c "import websockets, numpy, soxr; print('python ok', websockets.__version__, soxr.__version__)"

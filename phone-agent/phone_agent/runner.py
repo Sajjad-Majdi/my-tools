@@ -40,6 +40,16 @@ def call_opts(cfg: dict, max_min: int | None) -> CallOptions:
                        max_minutes=max_min)
 
 
+def make_thinker(cfg: dict, agent, direction: str, task: str, store: CallStore, on_decision):
+    from .agent.thinker import Thinker, ThinkerConfig
+    tc = ThinkerConfig.from_cfg(cfg)
+    tok = C.env_value(cfg, "live.token_env") or ""
+    if not tc.enabled or not tok:
+        return None
+    return Thinker(tc, C.get(cfg, "live.base_url"), C.get(cfg, "live.auth_header", "x-goog-api-key"), tok, agent,
+                   direction, task, on_decision, store.event)
+
+
 def agent_dirs(cfg: dict) -> list[Path]:
     root = C.project_root()
     return [root / d for d in C.get(cfg, "agents.dirs", ["local/agents", "agents/examples"])]
@@ -159,7 +169,8 @@ async def place_call(cfg: dict, job: "Job", router: CallRouter, number: str, age
             return s
 
         sess = CallSession(conn, live, agent, store, "outbound", national, task, call_opts(cfg, max_min),
-                           send_dtmf=dtmf, reopen=reopen)
+                           send_dtmf=dtmf, reopen=reopen, plan=plan)
+        sess.thinker = make_thinker(cfg, agent, "outbound", task, store, sess._on_decision)
         try:
             result.update(await sess.run())
             result["folder"] = str(store.dir)
@@ -178,6 +189,12 @@ async def place_call(cfg: dict, job: "Job", router: CallRouter, number: str, age
         if ev.get("Event") == "Hangup" and ev.get("Channel") == channel.get("name"):
             result.setdefault("hangup_cause", f"{ev.get('Cause')} {ev.get('Cause-txt')}")
 
+    from .agent.thinker import ThinkerConfig, plan_call
+    tok = C.env_value(cfg, "live.token_env") or ""
+    plan = await asyncio.to_thread(plan_call, ThinkerConfig.from_cfg(cfg), C.get(cfg, "live.base_url"),
+                                   C.get(cfg, "live.auth_header", "x-goog-api-key"), tok, agent, task) if task else ""
+    if plan:
+        print(f"call plan: {len(plan)} chars", flush=True)
     router.handlers[call_uuid] = on_call
     job.ami.listeners.append(on_ev)
     try:

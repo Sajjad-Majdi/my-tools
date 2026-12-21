@@ -38,6 +38,7 @@ class Handlers:
     on_audio: Optional[Callable[[str, bytes], Any]] = None          # stream_id, pcm16 24 kHz
     on_audio_stop: Optional[Callable[[str], Any]] = None
     on_transcript: Optional[Callable[[str, str, str], Any]] = None  # source, transcript_id, final text
+    on_transcript_delta: Optional[Callable[[str, str, str], Any]] = None  # source, transcript_id, text so far
     on_function_call: Optional[Callable[[str, str, dict], Awaitable[dict]]] = None  # call_id, name, args -> result
     on_status: Optional[Callable[[dict], Any]] = None
     on_reconnect: Optional[Callable[[], Any]] = None
@@ -66,6 +67,7 @@ class LiveSession:
     ended: asyncio.Event = field(default_factory=asyncio.Event)
     usage: dict = field(default_factory=dict)
     _texts: dict = field(default_factory=dict)
+    _interim: dict = field(default_factory=dict)
     _sources: dict = field(default_factory=dict)
     _reader: Optional[asyncio.Task] = None
     _send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -107,6 +109,14 @@ class LiveSession:
     async def function_result(self, call_id: str, name: str, result: dict, is_error: bool = False) -> None:
         await self._send({"event_type": "function_result", "call_id": call_id, "name": name,
                           "is_error": is_error, "result": result})
+
+    # ---- side doors for mid-call hints (undocumented for Duplex; scripts/hint-test.py decides which works) ----
+    async def update_tools(self, tools: list[dict]) -> None:
+        await self._send({"event_type": "interaction.update", "tools": tools})
+
+    async def send_video_frame(self, jpeg: bytes, stream_id: str = "notes") -> None:
+        await self._send({"event_type": "input.video.append", "mime_type": "image/jpeg",
+                          "data": base64.b64encode(jpeg).decode(), "stream_id": stream_id})
 
     async def complete(self, wait: float = 3.0) -> None:
         """End of every call: interaction.complete, wait for interaction.completed, close."""
@@ -174,11 +184,19 @@ class LiveSession:
             if t.endswith(".start"):
                 self._sources[tid] = ev.get("source", "")
                 return
+            src0 = ev.get("source") or self._sources.get(tid, "")
             if ev.get("transcription_type") == "interim":
+                # interim text never mixes into the final text; it only feeds the thinker early
+                self._interim[tid] = self._interim.get(tid, "") + (ev.get("text") or "")
+                await _maybe(self.h.on_transcript_delta, src0, tid,
+                             (self._texts.get(tid, "") + self._interim[tid]).strip())
                 return
             if t.endswith(".delta"):
                 self._texts[tid] = self._texts.get(tid, "") + (ev.get("text") or "")
+                self._interim.pop(tid, None)
+                await _maybe(self.h.on_transcript_delta, src0, tid, self._texts[tid].strip())
             elif t.endswith(".stop"):
+                self._interim.pop(tid, None)
                 text = ev.get("text") or self._texts.pop(tid, "")
                 src = ev.get("source") or self._sources.pop(tid, "")
                 await _maybe(self.h.on_transcript, src, tid, text.strip())

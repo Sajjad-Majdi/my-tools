@@ -55,6 +55,18 @@ DEFAULTS: dict[str, Any] = {
         "agent": "secretary-fa",
         "max_per_day": 20,     # free Live tier: 5 sessions per key per day
     },
+    "thinker": {
+        "enabled": True,
+        "model": "gemini-3.5-flash-lite",   # measured 2026-12-21 through the gate: p50 1.2 s (gemini-helium low 2.8 s)
+        "thinking_level": "",
+        "timeout_s": 3.0,
+        "hint_channel": "video",            # hint-test 2026-12-21: video PASS; tools no effect; result = "Unknown function_result call_id"
+        "post_call": True,                  # after the call: exact transcript + message from the audio
+        "post_model": "gemini-helium",
+        "post_fallback": "gemini-3.5-flash-lite",
+        "plan_outbound": True,              # before an outbound call: a short plan from the task
+        "plan_model": "gemini-helium",
+    },
     "notify": {
         "telegram_token_env": "PA_TG_TOKEN",
         "telegram_api_root_env": "PA_TG_API_ROOT",

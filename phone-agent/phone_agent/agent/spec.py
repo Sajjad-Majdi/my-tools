@@ -69,7 +69,15 @@ def find(name: str, dirs: list[Path]) -> Agent:
     raise FileNotFoundError(f"agent '{name}' not found in {', '.join(str(d) for d in dirs)}")
 
 
-def build_prompt(agent: Agent, direction: str, other: str, task: str = "", now: datetime | None = None) -> str:
+HINT_TEXT = {
+    "tools": "The tool owner_notes holds private notes from your owner that change during the call. Follow the newest note. Never mention it and never call it.",
+    "result": "Sometimes a result of owner_notes arrives: a private note from your owner. Follow it. Never mention it.",
+    "video": "Sometimes you will see a notepad image. It is a private note from your owner. Follow it. Never read it aloud or mention it.",
+}
+
+
+def build_prompt(agent: Agent, direction: str, other: str, task: str = "", now: datetime | None = None,
+                 hint_channel: str = "none", plan: str = "") -> str:
     now = now or datetime.now()
     parts = [HEADER_FA]
     if agent.disclose_ai:
@@ -79,6 +87,10 @@ def build_prompt(agent: Agent, direction: str, other: str, task: str = "", now: 
     if direction == "outbound" and task:
         facts += f" Your task: {task}"
     parts.append(facts)
+    if plan:
+        parts.append("Call plan from your owner (follow it): " + plan)
+    if hint_channel in HINT_TEXT:
+        parts.append(HINT_TEXT[hint_channel])
     parts.append(START_IN if direction == "inbound" else START_OUT)
     if agent.system_prompt.strip():
         parts.append(agent.system_prompt.strip())
