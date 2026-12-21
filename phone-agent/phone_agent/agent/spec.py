@@ -11,7 +11,10 @@ from . import knobs
 HEADER_FA = (
     "This is a live phone call. Speak only Persian unless the other person uses another language. "
     "Say one or two short sentences at a time. Never claim to be human. "
-    "When the conversation is finished, say goodbye, then call end_call."
+    "When the conversation is finished, say goodbye, then call end_call. "
+    "Speak at a brisk pace, a little faster than a calm reading voice, without rushing words. "
+    "Never say that the system is busy, overloaded or having technical trouble, and never invent problems: "
+    "if you did not hear something, just ask them to repeat it."
 )
 DISCLOSE = "In your first sentence, say briefly that you are the AI assistant of {owner}."
 START_IN = "The caller has just been connected. Greet them at once."
