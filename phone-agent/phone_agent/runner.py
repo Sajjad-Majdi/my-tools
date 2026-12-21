@@ -63,9 +63,10 @@ async def _wait_registered(ast: Asterisk, timeout: float = 30.0) -> str:
 
 
 class Job:
-    def __init__(self, cfg: dict, register: bool = True):
+    def __init__(self, cfg: dict, register: bool = True, daemon: bool = False, ring_s: int = 3):
         self.cfg = cfg
         self.register = register
+        self.daemon, self.ring_s = daemon, ring_s
         self.run_dir = Path(os.path.expanduser(C.get(cfg, "asterisk.run_dir", "~/.phone-agent/ast")))
         self.ast = Asterisk(cfg, self.run_dir)
         self.ami = AMI("127.0.0.1", int(C.get(cfg, "ports.ami", 15038)))
@@ -73,7 +74,8 @@ class Job:
 
     async def __aenter__(self):
         prune(self.data, int(C.get(self.cfg, "storage.keep_days", 30)))
-        await self.ast.start(register=self.register, reg_expires=int(C.get(self.cfg, "asterisk.reg_expires", 300)))
+        await self.ast.start(register=self.register, reg_expires=int(C.get(self.cfg, "asterisk.reg_expires", 300)),
+                             daemon=self.daemon, ring_s=self.ring_s)
         await self.ami.connect("pa", self.ast.ami_secret)
         try:   # AMI comes up before the dialplan and PJSIP finish loading
             await asyncio.wait_for(self.ami.booted.wait(), 30)
@@ -84,7 +86,7 @@ class Job:
             return self
         st = await _wait_registered(self.ast)
         print(f"registration: {st}", flush=True)
-        if st != "Registered":
+        if st != "Registered" and not self.daemon:   # the daemon keeps going: Asterisk retries by itself
             await self.__aexit__(None, None, None)
             raise RuntimeError(f"SIP registration failed: {st}")
         return self
@@ -108,7 +110,24 @@ class Job:
         await self.ast.stop()
 
 
-async def outbound(cfg: dict, number: str, agent_name: str, task: str = "", max_min: int | None = None) -> dict:
+class CallRouter:
+    """One AudioSocket server for every call: each call registers its UUID and handler first."""
+
+    def __init__(self):
+        self.handlers: dict = {}
+
+    async def on_call(self, conn: audiosocket.AudioSocketConn):
+        h = self.handlers.pop(conn.call_uuid, None)
+        if h is None:
+            log.warning("AudioSocket with unknown UUID %s: hung up", conn.call_uuid)
+            await conn.hangup()
+            return
+        await h(conn)
+
+
+async def place_call(cfg: dict, job: "Job", router: CallRouter, number: str, agent_name: str, task: str = "",
+                     max_min: int | None = None) -> dict:
+    """Outbound call on a running Job (one-shot or daemon)."""
     agent = agent_spec.find(agent_name, agent_dirs(cfg))
     dec = G.check(number, cfg)
     if not dec:
@@ -122,9 +141,6 @@ async def outbound(cfg: dict, number: str, agent_name: str, task: str = "", max_
     channel = {}
 
     async def on_call(conn: audiosocket.AudioSocketConn):
-        if conn.call_uuid != call_uuid:
-            await conn.hangup()
-            return
         store = CallStore(C.data_dir(cfg), "outbound", call_uuid.replace("-", ""))
         print(f"answered; folder {store.dir}", flush=True)
         # The model socket is opened at answer: a socket left idle through the ringing may be closed (review H2).
@@ -146,39 +162,54 @@ async def outbound(cfg: dict, number: str, agent_name: str, task: str = "", max_
                            send_dtmf=dtmf, reopen=reopen)
         try:
             result.update(await sess.run())
+            result["folder"] = str(store.dir)
         finally:
             done.set()
 
-    srv = await audiosocket.serve("127.0.0.1", int(C.get(cfg, "ports.audiosocket", 19092)), on_call)
+    def on_ev(ev):
+        if ev.get("Event") == "OriginateResponse" and ev.get("Response") == "Failure" \
+                and call_uuid in ev.get("Variable", "") + ev.get("ActionID", "") + str(ev):
+            result.update(end_cause=f"originate_failed reason={ev.get('Reason')}")
+            done.set()
+        if ev.get("Event") == "Newchannel" and "PJSIP/asiatech" in ev.get("Channel", "") and not channel:
+            channel["name"] = ev["Channel"]
+        if ev.get("Event") == "UserEvent" and ev.get("UserEvent") == "PAStats" and ev.get("PAUUID") == call_uuid:
+            result["rtp"] = {k: ev.get(k) for k in ("rxjitter", "rxploss", "rtt")}
+        if ev.get("Event") == "Hangup" and ev.get("Channel") == channel.get("name"):
+            result.setdefault("hangup_cause", f"{ev.get('Cause')} {ev.get('Cause-txt')}")
+
+    router.handlers[call_uuid] = on_call
+    job.ami.listeners.append(on_ev)
+    try:
+        G.record_call(cfg)
+        r = await job.ami.originate(national, call_uuid)
+        print(f"originate: {r.get('Response')} {r.get('Message', '')}", flush=True)
+        limit = 60 * (max_min or agent.max_minutes) + 90
+        try:
+            await asyncio.wait_for(done.wait(), limit)
+        except asyncio.TimeoutError:
+            result.setdefault("end_cause", "runner_timeout")
+        if live.ws is not None and not result.get("interaction_id") and not live.ended.is_set():
+            await live.close()
+        await asyncio.sleep(1.0)   # let the h-extension PAStats event arrive
+    finally:
+        router.handlers.pop(call_uuid, None)
+        job.ami.listeners.remove(on_ev)
+    if result.get("interaction_id"):
+        G.record_session(cfg)
+    return result
+
+
+async def outbound(cfg: dict, number: str, agent_name: str, task: str = "", max_min: int | None = None) -> dict:
+    """One-shot: start Asterisk, register, call, unregister, stop."""
+    router = CallRouter()
+    srv = await audiosocket.serve("127.0.0.1", int(C.get(cfg, "ports.audiosocket", 19092)), router.on_call)
     try:
         async with Job(cfg) as job:
-            def on_ev(ev):
-                if ev.get("Event") == "Newchannel" and "PJSIP/asiatech" in ev.get("Channel", ""):
-                    channel["name"] = ev["Channel"]
-                if ev.get("Event") == "OriginateResponse" and ev.get("Response") == "Failure":
-                    result.update(end_cause=f"originate_failed reason={ev.get('Reason')}")
-                    done.set()
-                if ev.get("Event") == "UserEvent" and ev.get("UserEvent") == "PAStats":
-                    result["rtp"] = {k: ev.get(k) for k in ("rxjitter", "rxploss", "rtt")}
-                if ev.get("Event") == "Hangup" and "PJSIP/asiatech" in ev.get("Channel", ""):
-                    result.setdefault("hangup_cause", f"{ev.get('Cause')} {ev.get('Cause-txt')}")
-            job.ami.listeners.append(on_ev)
-            G.record_call(cfg)
-            r = await job.ami.originate(national, call_uuid)
-            print(f"originate: {r.get('Response')} {r.get('Message', '')}", flush=True)
-            limit = 60 * (max_min or agent.max_minutes) + 90
-            try:
-                await asyncio.wait_for(done.wait(), limit)
-            except asyncio.TimeoutError:
-                result.setdefault("end_cause", "runner_timeout")
-            if live.ws is not None and not result.get("interaction_id") and not live.ended.is_set():
-                await live.close()
-            await asyncio.sleep(1.0)   # let the h-extension PAStats event arrive
+            result = await place_call(cfg, job, router, number, agent_name, task, max_min)
         result["unregistered"] = job.unregistered
     finally:
         srv.close()
-    if result.get("interaction_id"):
-        G.record_session(cfg)
     return result
 
 

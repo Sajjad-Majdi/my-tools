@@ -13,6 +13,15 @@ DECLARATIONS = {
                   "description": "Save a short note for the owner (a message, a time, a number).",
                   "parameters": {"type": "object", "properties": {"text": {"type": "string"}},
                                  "required": ["text"]}},
+    "take_message": {"type": "function", "name": "take_message",
+                     "description": ("Pass the caller's message to the owner. Call it once you know who is calling "
+                                     "and what they want, before you say goodbye. Write the fields in Persian."),
+                     "parameters": {"type": "object", "properties": {
+                         "caller_name": {"type": "string", "description": "who is calling, as they said it"},
+                         "message": {"type": "string", "description": "what they want, short and complete"},
+                         "callback_number": {"type": "string", "description": "a number to call back, if they gave one"},
+                         "urgent": {"type": "boolean", "description": "true if they said it is urgent"}},
+                         "required": ["caller_name", "message"]}},
 }
 
 

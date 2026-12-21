@@ -49,6 +49,16 @@ DEFAULTS: dict[str, Any] = {
         "sip": 5114,           # Asterisk SIP (inside WSL). Never advertise the Windows LAN address: see render.py
         "ami": 15038,
         "audiosocket": 19092,
+        "control": 19093,      # daemon control port (127.0.0.1)
+    },
+    "answer": {
+        "agent": "secretary-fa",
+        "max_per_day": 20,     # free Live tier: 5 sessions per key per day
+    },
+    "notify": {
+        "telegram_token_env": "PA_TG_TOKEN",
+        "telegram_api_root_env": "PA_TG_API_ROOT",
+        "telegram_chat_id": "",
     },
     "asterisk": {
         "moddir": "/usr/lib/x86_64-linux-gnu/asterisk/modules",

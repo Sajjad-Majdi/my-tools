@@ -44,7 +44,9 @@ run scripts/wsl-setup.sh, set the three env vars, run the probes, then `pa.cmd s
 | `probe secret\|dns\|options\|challenge\|ghost\|register\|unregister` | Safe SIP probes. `ghost` proves the password without creating a binding; `register --expires 60` binds for 60 s and reports whether the provider forks calls (`multi`) or replaces the other device (`replace`); always follow with `unregister`. A lockout guard allows at most 2 wrong-password answers per 24 h. |
 | `live-probe <wav> --prompt "..."` | Streams a WAV to the model, logs every server event (`data/live-probe/`), no phone line. |
 | `selftest` | No SIP: Asterisk plays a sound into a local channel bridged to the model. Proves Asterisk + AudioSocket + Live. |
-| `call <number> --agent <name> [--task "..."] [--max-min N]` | One outbound call: start Asterisk, register, call, bridge to the model, unregister, stop. |
+| `call <number> --agent <name> [--task "..."] [--max-min N]` | One outbound call. If the answer daemon runs, it places the call; otherwise a one-shot run starts Asterisk, registers, calls, unregisters and stops. |
+| `answer [--agent secretary-fa]` | Always-on: stays registered, answers incoming calls with the agent (rings `ring_seconds` first, one call at a time, a second caller gets busy), and sends "who called and what they want" to a Telegram bot (`[notify]`). Writes `data/daemon-status.json` every 30 s. |
+| `status` | State of the running answer daemon. |
 | `calls [-n 10]` | List recent calls with their end cause. |
 
 Diagnostics in `scripts/`: `reg-check.py` (register through Asterisk with the SIP log, then unregister),
@@ -68,6 +70,18 @@ Call folders: `data/calls/<time>_<in|out>_<id>/` with `audio.wav`, `transcript.j
 - Persian works and sounds natural, although Google documents the model as optimised for English.
 - Free tier: 1 concurrent Duplex session, 5 per day per key.
 
+## Always-on answering
+
+1. Set `[notify] telegram_chat_id` in `local/config.toml`, and user env vars `PA_TG_TOKEN` (bot token) and,
+   if the Bot API is filtered, `PA_TG_API_ROOT` (a relay root). Test: `scripts/notify-test.py`.
+2. Start it hidden: `answer-hidden.vbs` (runs `answer-bg.cmd`, log and exit code in `data/daemon/`).
+   For start at login, put a `.vbs` with the absolute path of `answer-bg.cmd` in the Startup folder.
+3. Test without a phone: `scripts/fake-inbound.sh` (inside WSL) pushes a fake incoming call into the daemon.
+   `scripts/reload-dialplan.sh` reloads a changed dialplan without dropping the registration.
+
+Every agent's prompt says the person on the line is never the owner: it does only the task of the call, refuses
+new tasks from the other side, and wraps up after about one minute of unrelated talk.
+
 ## Not built yet
 
-Inbound answering daemon (`answer`), always-on registration, echo cancelling.
+Echo cancelling; owner recognition (caller ID or voice).

@@ -1,0 +1,165 @@
+"""Always-on mode (`pa answer`): stay registered, answer incoming calls with an agent, place outbound calls on request.
+
+- Incoming: the dialplan rings PA_RING seconds, then bridges to us. One call at a time; a second caller gets 486.
+- After each incoming call the owner gets a Telegram message (notify.py): who called and what they want.
+- Outbound while running: `pa call ...` sends the request to the control port (127.0.0.1, ports.control).
+- data/daemon-status.json is rewritten every 30 s (heartbeat for a monitor).
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import time
+from datetime import datetime
+
+from . import config as C
+from . import notify
+from .agent import spec as agent_spec
+from .audio import audiosocket
+from .call.session import CallSession
+from .call.store import CallStore
+from .live.client import LiveSession
+from .runner import CallRouter, Job, agent_dirs, call_opts, live_cfg, place_call
+
+log = logging.getLogger("phone_agent.daemon")
+
+
+class Daemon:
+    def __init__(self, cfg: dict, agent_name: str):
+        self.cfg = cfg
+        self.agent = agent_spec.find(agent_name, agent_dirs(cfg))
+        self.router = CallRouter()
+        self.busy = asyncio.Lock()
+        self.active = ""
+        self.registered = "starting"
+        self.calls_today: list[float] = []
+        self.max_per_day = int(C.get(cfg, "answer.max_per_day", 20))
+        self.status_path = C.data_dir(cfg) / "daemon-status.json"
+        self.stop = asyncio.Event()
+
+    # ---- incoming ---------------------------------------------------------
+    def _on_event(self, ev: dict):
+        if ev.get("Event") == "UserEvent" and ev.get("UserEvent") == "PAInbound":
+            u, caller = ev.get("PAUUID", ""), ev.get("Caller", "")
+            if u and u != "none":
+                log.info("incoming call from %s", caller)
+                self.router.handlers[u] = lambda conn, c=caller: self._inbound(conn, c)
+        if ev.get("Event") == "Registry":
+            self.registered = ev.get("Status", self.registered)
+            log.info("registration: %s", self.registered)
+
+    async def _inbound(self, conn: audiosocket.AudioSocketConn, caller: str):
+        now = time.time()
+        self.calls_today = [t for t in self.calls_today if now - t < 86400]
+        if len(self.calls_today) >= self.max_per_day or self.busy.locked():
+            await conn.hangup()
+            return
+        self.calls_today.append(now)
+        async with self.busy:
+            self.active = "inbound"
+            store = CallStore(C.data_dir(self.cfg), "inbound")
+            live = LiveSession(live_cfg(self.cfg, self.agent))
+            try:
+                await asyncio.wait_for(live.open(), 8)
+            except Exception as e:
+                store.event(f"live open failed: {e}")
+            sess = CallSession(conn, live, self.agent, store, "inbound", caller, "", call_opts(self.cfg, None))
+            meta: dict = {}
+            try:
+                meta = await sess.run()
+            except Exception as e:
+                log.exception("inbound call failed")
+                meta = {"end_cause": "error", "error": str(e), "messages": sess.messages}
+            finally:
+                self.active = ""
+            meta["caller"] = caller
+            ok = await asyncio.to_thread(notify.send, self.cfg, notify.inbound_text(caller, meta, store.dir))
+            store_note = "sent" if ok else "kept for retry"
+            log.info("call from %s ended (%s); Telegram notice %s", caller, meta.get("end_cause"), store_note)
+
+    # ---- control port -----------------------------------------------------
+    async def _control(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        try:
+            req = json.loads((await asyncio.wait_for(reader.readline(), 5)).decode() or "{}")
+            if req.get("cmd") == "status":
+                res = self._status()
+            elif req.get("cmd") == "call":
+                if self.busy.locked():
+                    res = {"end_cause": "busy", "error": "another call is in progress"}
+                else:
+                    async with self.busy:
+                        self.active = "outbound"
+                        try:
+                            res = await place_call(self.cfg, self.job, self.router, req["number"],
+                                                   req["agent"], req.get("task", ""), req.get("max_min"))
+                        except Exception as e:
+                            res = {"end_cause": "error", "error": str(e)}
+                        finally:
+                            self.active = ""
+            else:
+                res = {"error": "unknown command"}
+        except Exception as e:
+            res = {"error": str(e)}
+        writer.write((json.dumps(res, ensure_ascii=False) + "\n").encode())
+        await writer.drain()
+        writer.close()
+
+    def _status(self) -> dict:
+        return {"pid": os.getpid(), "registered": self.registered, "active_call": self.active,
+                "agent": self.agent.name, "calls_last_24h": len(self.calls_today),
+                "updated": datetime.now().isoformat(timespec="seconds")}
+
+    async def _heartbeat(self):
+        while not self.stop.is_set():
+            out = await self.job.ast.cli("pjsip show registrations")
+            line = next((x for x in out.splitlines() if "asiatech-reg" in x), "")
+            for s in ("Registered", "Rejected", "Unregistered"):
+                if s in line:
+                    self.registered = s
+            if self.job.ast.proc is not None and self.job.ast.proc.returncode is not None:
+                self.registered = "asterisk_died"
+                self.stop.set()
+            self.status_path.write_text(json.dumps(self._status(), ensure_ascii=False), encoding="utf-8")
+            try:
+                await asyncio.wait_for(self.stop.wait(), 30)
+            except asyncio.TimeoutError:
+                pass
+
+    async def run(self) -> int:
+        import signal
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):   # clean stop: unregister, then stop Asterisk
+            try:
+                loop.add_signal_handler(sig, self.stop.set)
+            except (NotImplementedError, RuntimeError):
+                pass
+        ports = self.cfg["ports"]
+        srv = await audiosocket.serve("127.0.0.1", int(ports["audiosocket"]), self.router.on_call)
+        ctl = await asyncio.start_server(self._control, "127.0.0.1", int(ports.get("control", 19093)))
+        try:
+            async with Job(self.cfg, register=True, daemon=True, ring_s=self.agent.ring_seconds) as job:
+                self.job = job
+                job.ami.listeners.append(self._on_event)
+                print(f"answering as '{self.agent.name}'; registration {self.registered}", flush=True)
+                await self._heartbeat()
+        finally:
+            srv.close()
+            ctl.close()
+            self.status_path.write_text(json.dumps({**self._status(), "registered": "stopped"}), encoding="utf-8")
+        return 0 if self.registered != "asterisk_died" else 1
+
+
+async def control_request(cfg: dict, req: dict, timeout: float | None = None) -> dict | None:
+    """Send one request to a running daemon. None when no daemon listens."""
+    try:
+        r, w = await asyncio.wait_for(
+            asyncio.open_connection("127.0.0.1", int(cfg["ports"].get("control", 19093))), 2)
+    except (OSError, asyncio.TimeoutError):
+        return None
+    w.write((json.dumps(req) + "\n").encode())
+    await w.drain()
+    line = await asyncio.wait_for(r.readline(), timeout)
+    w.close()
+    return json.loads(line.decode() or "{}")

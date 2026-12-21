@@ -44,13 +44,14 @@ class Asterisk:
         self.proc: asyncio.subprocess.Process | None = None
         self.ami_secret = ""
 
-    async def start(self, register: bool, reg_expires: int = 300, timeout: float = 40.0) -> None:
+    async def start(self, register: bool, reg_expires: int = 300, timeout: float = 40.0, daemon: bool = False,
+                    ring_s: int = 3) -> None:
         exe = shutil.which("asterisk") or "/usr/sbin/asterisk"
         self.exe = exe
         old = stop_old(exe, str(self.run / "etc" / "asterisk.conf"))
         if old:
             log.warning("stopped %d old Asterisk instance(s)", old)
-        self.ami_secret = render.render(self.cfg, self.run, register, reg_expires)
+        self.ami_secret = render.render(self.cfg, self.run, register, reg_expires, daemon=daemon, ring_s=ring_s)
         log_path = self.run / "var" / "log" / "console.log"
         self._log = open(log_path, "ab")
         self.proc = await asyncio.create_subprocess_exec(exe, "-f", "-C", str(self.run / "etc" / "asterisk.conf"),

@@ -80,6 +80,7 @@ class CallSession:
         self.stats = {"uplink_silence_fills": 0, "uplink_frame_drops": 0, "uplink_q_drops": 0,
                       "uplink_send_failures": 0, "worst_tick_late_ms": 0}
         self._last_push_t = 0.0
+        self.messages: list[dict] = []
 
     # ---- live callbacks -------------------------------------------------
     def _handlers(self) -> Handlers:
@@ -129,6 +130,11 @@ class CallSession:
             if self.send_dtmf and digits:
                 await self.send_dtmf(digits)
             return {"ok": bool(digits), "sent": digits}
+        if name == "take_message":
+            msg = {k: args.get(k) for k in ("caller_name", "message", "callback_number", "urgent")}
+            self.messages.append(msg)
+            self.store.note(f"message: {msg}")
+            return {"ok": True, "status": "saved; it will be passed on"}
         if name == "save_note":
             self.store.note(str(args.get("text", ""))[:2000])
             return {"ok": True}
@@ -170,7 +176,7 @@ class CallSession:
             if self.playout.depth_ms() == 0 and time.monotonic() - self._last_push_t > 0.8:
                 break
             await asyncio.sleep(0.05)
-        await asyncio.sleep(0.3)
+        await asyncio.sleep(1.0)   # the phone network still carries the last words: wait before hanging up
         self._finish_soon(cause)
 
     # ---- main -----------------------------------------------------------
@@ -251,7 +257,10 @@ class CallSession:
                                      f"upq={self.uplink_q.qsize()} fills={self.stats['uplink_silence_fills']} "
                                      f"drops={self.stats['uplink_frame_drops']}+{self.conn.drops} "
                                      f"late={self.stats['worst_tick_late_ms']}")
+                    agg: dict = {}
                     for reason, ms in self.playout.events:
+                        agg[reason] = agg.get(reason, 0) + ms
+                    for reason, ms in agg.items():
                         self.store.event(f"playout {reason} {ms} ms")
                     self.playout.events.clear()
                 # end conditions
@@ -289,7 +298,7 @@ class CallSession:
             "dropped_ms": self.playout.dropped_ms, "trims": self.playout.trims,
             "uplink_chunks": self.chunks_sent, "latency_ms": self.latency_ms, "usage": self.live.usage,
             "silence_dropped_ms": self.playout.silence_dropped_ms, "max_depth_ms": self.playout.max_depth_ms,
-            "audiosocket_drops": self.conn.drops, **self.stats,
+            "audiosocket_drops": self.conn.drops, "messages": self.messages, **self.stats,
         }
         try:
             self.store.finish(meta)

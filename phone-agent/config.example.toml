@@ -38,6 +38,17 @@ keep_days = 30
 sip = 5114
 ami = 15038
 audiosocket = 19092
+control = 19093      # answer daemon control port (127.0.0.1)
+
+[answer]
+agent = "secretary-fa"
+max_per_day = 20     # free Live tier: 5 sessions per key per day
+
+[notify]
+# Telegram bot that gets "who called and what they want" after each incoming call.
+telegram_token_env = "PA_TG_TOKEN"       # env var with the bot token
+telegram_api_root_env = "PA_TG_API_ROOT" # optional env var: relay root instead of https://api.telegram.org
+telegram_chat_id = ""                    # your chat id (set it in local/config.toml)
 
 [asterisk]
 moddir = "/usr/lib/x86_64-linux-gnu/asterisk/modules"

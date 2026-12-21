@@ -1,15 +1,28 @@
 [globals]
 PA_AS=127.0.0.1:${AS_PORT}
+PA_ANSWER=${ANSWER}
+PA_RING=${RING}
 
 [pa-inbound]
 exten => _[+0-9].,1,Goto(s,1)
-; v1 answers nothing. Never a plain Hangup() on an unanswered fork: it maps to 603, which cancels the
-; other branches (the home phone). 480 (cause 19) refuses only our branch.
-exten => s,1,UserEvent(PAInbound,Caller: ${CALLERID(num)})
+; Never a plain Hangup() on an unanswered fork: it maps to 603, which cancels the other branches (the home
+; phone). 480 (cause 19) and 486 (cause 17) refuse only our branch.
+exten => s,1,Set(PA_CALLER=${CALLERID(num)})
+ same => n,GotoIf($["${PA_ANSWER}" != "1"]?off)
+ same => n,Set(GROUP()=pa-call)
+ same => n,GotoIf($[${GROUP_COUNT(pa-call)} > 1]?busy)
+ same => n,Set(PA_UUID=${FILTER(0-9a-f-,${SHELL(cat /proc/sys/kernel/random/uuid)})})
+ same => n,UserEvent(PAInbound,PAUUID: ${PA_UUID},Caller: ${PA_CALLER})
+ same => n,Ringing()
+ same => n,Wait(${PA_RING})
+ same => n,Goto(pa-bridge,s,1)
+ same => n(busy),Hangup(17)
+ same => n(off),UserEvent(PAInbound,PAUUID: none,Caller: ${PA_CALLER})
  same => n,Hangup(19)
 
 [pa-bridge]
-exten => s,1,Answer()
+exten => s,1,Set(GROUP()=pa-call)
+ same => n,Answer()
  same => n,Set(JITTERBUFFER(adaptive)=120,1000,20)
  same => n,AudioSocket(${PA_UUID},${PA_AS})
  same => n,Hangup()

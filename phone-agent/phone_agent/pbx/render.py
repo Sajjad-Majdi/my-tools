@@ -63,7 +63,8 @@ def _write_secret(path: Path, text: str) -> None:
         f.write(text)
 
 
-def render(cfg: dict, run_dir: Path, register: bool, reg_expires: int = 300) -> str:
+def render(cfg: dict, run_dir: Path, register: bool, reg_expires: int = 300, daemon: bool = False,
+           ring_s: int = 3) -> str:
     """Write every config file. Returns the per-start AMI secret."""
     sip, ports, ast = cfg["sip"], cfg["ports"], cfg.get("asterisk", {})
     user = os.environ.get(sip["user_env"], "")
@@ -81,7 +82,12 @@ def render(cfg: dict, run_dir: Path, register: bool, reg_expires: int = 300) -> 
         "SIP_HOST_PORT": sip["port"],
         # Asterisk's own SIP DNS lookups (NAPTR/SRV/AAAA) stall boot for ~60 s here: use the resolved address.
         "SIP_HOST_IP": socket.gethostbyname(sip["host"]), "SIP_USER": user, "SIP_DOMAIN": sip.get("domain") or sip["host"],
-        "REG_EXPIRES": reg_expires, "AMI_PORT": ports["ami"], "AS_PORT": ports["audiosocket"],
+        "REG_EXPIRES": reg_expires,
+        # daemon: stay registered for good (retry for ever after a network loss, except a wrong password), and
+        # send OPTIONS every 25 s so the router's UDP mapping stays open for incoming INVITEs.
+        "REG_RETRY": 60 if daemon else 120, "REG_MAX_RETRIES": 100000 if daemon else 2,
+        "QUALIFY": 25 if daemon else 0, "ANSWER": 1 if daemon else 0, "RING": max(0, int(ring_s)),
+        "AMI_PORT": ports["ami"], "AS_PORT": ports["audiosocket"],
         # "external" = advertise the Windows address (review H1). Measured 2026-12-21: WinNAT remaps the source port;
         # a Via with the Windows LAN address and the old port makes the ONT's SIP ALG lose every reply, and that
         # local port stays dead for a while. With "none" (the WSL address) the core answers by rport.
