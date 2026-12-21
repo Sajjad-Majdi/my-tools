@@ -90,6 +90,7 @@ class CallSession:
         self._tools_base: list = []
         self.thinker_end_proposed = 0
         self._dtmf_t = 0.0
+        self._in_pause, self._heard_any = False, False
 
     # ---- live callbacks -------------------------------------------------
     def _handlers(self) -> Handlers:
@@ -230,7 +231,8 @@ class CallSession:
                 asyncio.create_task(self.send_dtmf(digits))
                 self.store.event(f"thinker dtmf {digits}")
         ch = getattr(getattr(self.thinker, "cfg", None), "hint_channel", "none")
-        if d.hint and ch != "none" and d.hint != self._hint_last and now - self._hint_t > 2:
+        fresh = d.at_pause or (d.hint != self._hint_last and now - self._hint_t > 2)
+        if d.hint and ch != "none" and fresh:
             self._hint_last, self._hint_t = d.hint, now
             if self._hint_task and not self._hint_task.done():
                 self._hint_task.cancel()
@@ -250,9 +252,9 @@ class CallSession:
                 if self.direction == "outbound" and self.task:
                     facts.append(f"task ({self.task_status}): {self.task[:80]}")
                 jpg = render_jpeg(text, facts)
-                for _ in range(3):
+                for _ in range(2):            # two frames 0.3 s apart (three frames over 3 s passed the test)
                     await self.live.send_video_frame(jpg)
-                    await asyncio.sleep(1.0)
+                    await asyncio.sleep(0.3)
             self.store.event(f"hint {channel} {len(text)} chars")
         except asyncio.CancelledError:
             pass
@@ -322,6 +324,13 @@ class CallSession:
                     self._await_reply_since = None
                 if c_sp or a_sp:
                     last_any_speech = now
+                    self._in_pause = False
+                elif (not self._in_pause and self.thinker is not None and self._heard_any
+                      and now - last_any_speech > 0.3):
+                    self._in_pause = True            # once per pause: a fresh thought page
+                    self.thinker.pause()
+                if c_sp or a_sp:
+                    self._heard_any = True
                 self.chunk += b"".join(ups)
                 if len(self.chunk) >= FRAME_BYTES * (self.opts.uplink_chunk_ms // 20):
                     # The resampler can return uneven sizes: send exact chunks only
