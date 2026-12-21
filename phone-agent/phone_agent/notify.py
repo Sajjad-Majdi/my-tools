@@ -147,6 +147,9 @@ def inbound_text(caller: str, meta: dict, folder: Path) -> str:
         lines.append("")
         lines.append("پیغامی ثبت نکرد." + (" حرف‌هاش:" if said else ""))
         lines += [f"- {e(s)}" for s in said]
+    if meta.get("end_cause") == "no_quota":
+        lines.append("")
+        lines.append("(سهمیه‌ی امروز مدل صوتی تموم شده بود و منشی نتونست حرف بزنه.)")
     if meta.get("end_cause") in ("error", "live_failed"):
         lines.append("")
         lines.append(f"(تماس با خطا تموم شد: {e(str(meta.get('end_cause')))})")

@@ -72,7 +72,13 @@ Call folders: `data/calls/<time>_<in|out>_<id>/` with `audio.wav`, `transcript.j
 - Duplex: `interaction.created` arrives only after audio starts flowing; JSON events may come in binary frames;
   output is one continuous stream (~0.5 s lead); an empty audio chunk closes the session (1007).
 - Persian works and sounds natural, although Google documents the model as optimised for English.
-- Free tier: 1 concurrent Duplex session, 5 per day per key.
+- Free tier: 1 concurrent Duplex session, 5 per day per key (reset at midnight Pacific time). The refusal comes about
+  1.3 s after `interaction.create`, so `live/keys.py` remembers used-up keys (`data/live-keys.json`), pins the least
+  used key and moves a refused call to the next key. Replays (`scripts/replay-test.py`) use the same limit.
+- With tools declared, the model waits for a result that never comes and says "the system is slow". While the thinker
+  is on, no tool is declared and the prompt says there is nothing to look up.
+- Cutting in: Google's exact LOW strings (`agent/knobs.py`; `backchannel` / `interruption` in the agent file) plus
+  pages that wait for the end of the caller's turn. Replay of one real call: 6-7 cut-ins before, 2-3 after.
 
 ## Always-on answering
 
@@ -100,7 +106,10 @@ keeps the caller's message, tracks the outbound task, and sends short hints for 
 - After an incoming call, `gemini-helium` reads the call audio once and returns the exact transcript
   (`transcript_clean.jsonl`) and the message for the Telegram notice.
 - Before an outbound call with `--task`, `gemini-helium` writes a short call plan into the voice model's instructions.
+- A page is held until the caller has been quiet for 0.8 s and his sentence is final (or 2.5 s of quiet).
 - Latency bench: `scripts/thinker-bench.py`.
+
+Tests, inside WSL and without pytest: `python scripts/run-tests.py [test_module ...]`.
 
 ## Not built yet
 

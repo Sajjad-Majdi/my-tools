@@ -21,6 +21,7 @@ from .audio import audiosocket
 from .call.session import CallSession
 from .call.store import CallStore
 from .live.client import LiveSession
+from .live.keys import KeyBook, open_live
 from .agent.thinker import ThinkerConfig, post_call
 from .runner import CallRouter, Job, agent_dirs, call_opts, live_cfg, make_thinker, place_call
 
@@ -39,6 +40,9 @@ class Daemon:
         self.max_per_day = int(C.get(cfg, "answer.max_per_day", 20))
         self.status_path = C.data_dir(cfg) / "daemon-status.json"
         self.stop = asyncio.Event()
+        self.keys = KeyBook(C.data_dir(cfg) / "live-keys.json")
+        self.keys.refresh(C.get(cfg, "live.base_url"), C.get(cfg, "live.auth_header", "x-goog-api-key"),
+                          C.env_value(cfg, "live.token_env") or "")
 
     # ---- incoming ---------------------------------------------------------
     def _on_event(self, ev: dict):
@@ -71,9 +75,7 @@ class Daemon:
         await asyncio.to_thread(notify.send, self.cfg, text)
 
     async def _open_live(self) -> LiveSession:
-        live = LiveSession(live_cfg(self.cfg, self.agent))
-        await asyncio.wait_for(live.open(), 8)
-        return live
+        return await open_live(live_cfg(self.cfg, self.agent), self.keys)
 
     async def _inbound(self, conn: audiosocket.AudioSocketConn, caller: str, pre=None):
         now = time.time()
@@ -93,10 +95,11 @@ class Daemon:
             if live is None or live.ended.is_set():
                 live = LiveSession(live_cfg(self.cfg, self.agent))
                 try:
-                    await asyncio.wait_for(live.open(), 8)
+                    live = await self._open_live()
                 except Exception as e:
                     store.event(f"live open failed again: {e}")
             sess = CallSession(conn, live, self.agent, store, "inbound", caller, "", call_opts(self.cfg, None))
+            sess.keys = self.keys
             sess.thinker = make_thinker(self.cfg, self.agent, "inbound", "", store, sess._on_decision)
             meta: dict = {}
             try:
@@ -193,6 +196,7 @@ class Daemon:
         try:
             async with Job(self.cfg, register=True, daemon=True, ring_s=self.agent.ring_seconds) as job:
                 self.job = job
+                job.keys = self.keys
                 job.ami.listeners.append(self._on_event)
                 print(f"answering as '{self.agent.name}'; registration {self.registered}", flush=True)
                 await self._heartbeat()

@@ -25,6 +25,14 @@ HEADER_FA = (
     "along for at most about one minute in total; after that, steer back, wrap up quickly, say goodbye and call "
     "end_call."
 )
+# Duplex skips tool calls (googleapis/python-genai#3577): with tools declared it "calls" one, never gets a result and
+# then tells the caller that the system is slow (heard 2026-12-21, seen again in replays 2026-12-22). When the thinker
+# does the tools' work, no tool is declared and the prompt says there is nothing to wait for.
+NO_TOOLS = (
+    "You have no computer, system, database or tool in this call: you never look anything up, never check, record or "
+    "load anything, and never ask anyone to wait. The message is noted for you while you talk, and the line is closed "
+    "for you after your goodbye, so after the goodbye just stay silent."
+)
 DISCLOSE = "In your first sentence, say briefly that you are the AI assistant of {owner}."
 START_IN = "The caller has just been connected. Greet them at once."
 START_OUT = ("You placed this call. Wait until the person says hello, then introduce yourself in one short sentence "
@@ -76,14 +84,18 @@ HINT_TEXT = {
     "result": "Sometimes a result of owner_notes arrives: a private note from your owner. Follow it. Never mention it.",
     "video": ("Sometimes an image titled MY THOUGHTS appears. It is your own thought page: what your mind worked out "
               "about this call. Treat it as your own thinking and act on it in what you say next. Never mention it, "
-              "never read it out, never say you see or received anything."),
+              "never read it out, never say you see or received anything. A new page is never a reason to start "
+              "speaking: if the other person is talking, keep listening."),
 }
 
 
 def build_prompt(agent: Agent, direction: str, other: str, task: str = "", now: datetime | None = None,
-                 hint_channel: str = "none", plan: str = "") -> str:
+                 hint_channel: str = "none", plan: str = "", tools: bool = True) -> str:
     now = now or datetime.now()
     parts = [HEADER_FA]
+    if not tools:
+        parts = [HEADER_FA.replace(", wait about one second in silence, then call end_call", " and then stay silent")
+                 .replace(" and call end_call", ""), NO_TOOLS]
     if agent.disclose_ai:
         parts.append(DISCLOSE.format(owner=agent.owner))
     number = (other or "unknown") if agent.share_number else "withheld"

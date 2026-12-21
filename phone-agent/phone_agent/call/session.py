@@ -41,6 +41,8 @@ class CallOptions:
     max_minutes: Optional[int] = None
     soft_ms: int = 600
     uplink_q_max: int = 30
+    page_quiet_s: float = 0.8        # a thought page waits until the caller has been quiet this long ...
+    page_open_max_s: float = 2.5     # ... and his sentence is final (or he has been quiet this much longer)
 
 
 @dataclass
@@ -56,6 +58,7 @@ class CallSession:
     send_dtmf: Optional[Callable[[str], Awaitable[None]]] = None
     reopen: Optional[Callable[[str], Awaitable[LiveSession]]] = None   # pin -> new socket (reconnect)
     thinker: Optional[object] = None        # agent.thinker.Thinker; never in the audio path
+    keys: Optional[object] = None           # live.keys.KeyBook: skips keys whose daily limit is used up
     plan: str = ""                          # outbound call plan from the thinker model
 
     def __post_init__(self):
@@ -90,8 +93,10 @@ class CallSession:
         self._tools_base: list = []
         self.thinker_end_proposed = 0
         self._dtmf_t = 0.0
-        self._in_pause, self._heard_any = False, False
+        self._in_pause, self._heard_any, self._heard_agent = False, False, False
+        self._switching, self._switches, self._setup = False, 0, ("", [])
         self._pending_page: Optional[str] = None
+        self._caller_open = False       # the caller's current sentence has no final transcript yet
         self._page_t = self._force_t = time.monotonic()
 
     # ---- live callbacks -------------------------------------------------
@@ -114,6 +119,7 @@ class CallSession:
         self.store.event(f"audio.start {sid}")
 
     def _on_audio(self, sid: str, pcm24: bytes):
+        self._heard_agent = True
         self.playout.push(sid, self.down_rs.process(pcm24))
         self._last_push_t = time.monotonic()
 
@@ -124,11 +130,15 @@ class CallSession:
         self.store.event(f"audio.stop {sid} depth={self.playout.depth_ms()}ms")
 
     def _on_transcript_delta(self, source: str, tid: str, text: str):
+        if source == "user" and (text or "").strip():
+            self._caller_open = True
         if self.thinker is not None:
             self.thinker.feed("caller" if source == "user" else "agent", tid, text, False)
 
     def _on_transcript(self, source: str, tid: str, text: str):
         role = "caller" if source == "user" else "agent"
+        if role == "caller":
+            self._caller_open = False
         now = self.store.ms()
         self.store.transcript(role, text, self._tr_start.pop(tid, now), now)
         if self.thinker is not None:
@@ -182,6 +192,32 @@ class CallSession:
 
     def _on_error(self, err: dict):
         self.store.event(f"live error {err}")
+        from ..live.keys import is_quota
+        if is_quota(err) and self.keys is not None and not self._heard_agent and not self._switching:
+            self.keys.refused(self.live.key_id, str(err))
+            if self._switches < 4 and self.keys.free():
+                self._switching = True
+                self._switches += 1
+                self._switch_task = asyncio.create_task(self._switch_key())
+            else:
+                self._finish_soon("no_quota")
+
+    async def _switch_key(self):
+        """The key's daily limit is used up (refused right after create): start again on another key."""
+        from ..live.keys import open_live
+        old = self.live
+        try:
+            new = await open_live(old.cfg, self.keys)
+            new.h = self._handlers()
+            self.live = new
+            await new.create(*self._setup)
+            self.keys.started(new.key_id)
+            self.store.event(f"switched to key {new.key_id or '-'}")
+        except Exception as e:
+            self.store.event(f"key switch failed: {e}")
+        finally:
+            self._switching = False
+            await old.close()
 
     def _on_end(self, t: str, ev: dict):
         self.store.event(t)
@@ -232,11 +268,17 @@ class CallSession:
                 self._dtmf_t = now
                 asyncio.create_task(self.send_dtmf(digits))
                 self.store.event(f"thinker dtmf {digits}")
-        # Thought page (Sajjad, 2026-12-21): only for a NEW thought, or at least every 10 s; it is held and
-        # injected at the start of the next silence (see the tick loop).
+        # Thought page (Sajjad, 2026-12-21): only for a NEW thought, or at least every 10 s; it is held until the
+        # caller has finished his turn (2026-12-22: a page in the middle of his sentence made the agent cut in).
         ch = getattr(getattr(self.thinker, "cfg", None), "hint_channel", "none")
         if d.hint and ch != "none" and (d.hint != self._hint_last or now - self._page_t >= 10):
             self._pending_page = d.hint
+
+    def _caller_done(self, now: float) -> bool:
+        """The caller has finished his turn: quiet long enough, and his sentence is final or the pause is long."""
+        if self.caller_meter.spoke_within(now, self.opts.page_quiet_s):
+            return False
+        return not self._caller_open or not self.caller_meter.spoke_within(now, self.opts.page_open_max_s)
 
     def _flush_page(self, now: float) -> None:
         ch = getattr(getattr(self.thinker, "cfg", None), "hint_channel", "none")
@@ -262,10 +304,14 @@ class CallSession:
                 if self.direction == "outbound" and self.task:
                     facts.append(f"task ({self.task_status}): {self.task[:80]}")
                 jpg = render_jpeg(text, facts)
+                try:
+                    (self.store.dir / f"thought_{self._hint_n:02d}.jpg").write_bytes(jpg)   # what the model saw
+                except OSError:
+                    pass
                 for _ in range(2):            # two frames 0.3 s apart (three frames over 3 s passed the test)
                     await self.live.send_video_frame(jpg)
                     await asyncio.sleep(0.3)
-            self.store.event(f"hint {channel} {len(text)} chars")
+            self.store.event(f"hint {channel}: {text}")
         except asyncio.CancelledError:
             pass
         except Exception as e:
@@ -274,12 +320,15 @@ class CallSession:
     # ---- main -----------------------------------------------------------
     async def run(self) -> dict:
         self.live.h = self._handlers()
-        tools = agent_tools.declarations(self.agent.tools, open_inbound="*" in self.agent.allowed_callers)
+        # with a thinker the voice model gets no tools: it notes the message, presses keys and ends the call itself
+        tools = [] if self.thinker is not None else \
+            agent_tools.declarations(self.agent.tools, open_inbound="*" in self.agent.allowed_callers)
         ch = getattr(getattr(self.thinker, "cfg", None), "hint_channel", "none") if self.thinker else "none"
         self._tools_base = list(tools)
         if ch in ("tools", "result"):
             tools = tools + [agent_tools.owner_notes("")]
-        prompt = build_prompt(self.agent, self.direction, self.other, self.task, hint_channel=ch, plan=self.plan)
+        prompt = build_prompt(self.agent, self.direction, self.other, self.task, hint_channel=ch, plan=self.plan,
+                              tools=bool(tools))
         pump = asyncio.create_task(self.conn.pump())
         sender = asyncio.create_task(self._uplink_sender())
         max_s = 60 * (self.opts.max_minutes or self.agent.max_minutes)
@@ -290,7 +339,10 @@ class CallSession:
         think = asyncio.create_task(self.thinker.run()) if self.thinker is not None else None
         try:
             try:
+                self._setup = (prompt, tools)
                 await self.live.create(prompt, tools)
+                if self.keys is not None:
+                    self.keys.started(self.live.key_id)
                 self.store.event("interaction.create sent")
                 self.created = True   # Duplex needs the audio stream right away; never hold it for interaction.created
             except Exception as e:
@@ -337,11 +389,10 @@ class CallSession:
                     self._in_pause = False
                 elif (not self._in_pause and self.thinker is not None and self._heard_any
                       and now - last_any_speech > 0.3):
-                    self._in_pause = True            # silence starts: inject a held page, and think again
-                    self._flush_page(now)
+                    self._in_pause = True            # silence starts: think again
                     self.thinker.pause()
-                if self._in_pause and self._pending_page:
-                    self._flush_page(now)            # a page that became ready during this silence
+                if self._pending_page and self._caller_done(now):
+                    self._flush_page(now)            # never in the middle of the caller's turn
                 if (self.thinker is not None and self._heard_any and now - self._page_t >= 10
                         and now - self._force_t >= 10 and not self._pending_page):
                     self._force_t = now              # no new thought for 10 s: ask for one
@@ -384,7 +435,7 @@ class CallSession:
                 elif (self._farewell_t and not self._end_call_requested and self.playout.depth_ms() == 0
                       and now - last_any_speech > (1.2 if self._caller_bye else self.opts.farewell_silence_s)):
                     self._finish_soon("agent_end_inferred")
-                elif self.live.ended.is_set() and not self.ending.is_set():
+                elif self.live.ended.is_set() and not self._switching and not self.ending.is_set():
                     self._finish_soon("error")
                 next_t += TICK
                 await asyncio.sleep(max(0.0, next_t - time.monotonic()))
@@ -429,6 +480,9 @@ class CallSession:
     async def _uplink_sender(self):
         """Sends every chunk in order; a send failure is logged, the clock keeps running."""
         while True:
+            if self._switching:          # no session yet on the new key: keep the caller's audio in the queue
+                await asyncio.sleep(0.02)
+                continue
             c = await self.uplink_q.get()
             try:
                 await self.live.append_audio(c)

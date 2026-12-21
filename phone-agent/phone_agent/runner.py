@@ -16,6 +16,7 @@ from .agent import spec as agent_spec
 from .audio import audiosocket
 from .call.session import CallOptions, CallSession
 from .call.store import CallStore, prune
+from .live.keys import KeyBook, open_live
 from .live.client import LiveConfig, LiveSession
 from .pbx.ami import AMI
 from .pbx.supervisor import Asterisk
@@ -148,6 +149,11 @@ async def place_call(cfg: dict, job: "Job", router: CallRouter, number: str, age
     result: dict = {}
     done = asyncio.Event()
     call_uuid = str(uuid.uuid4())
+    book = getattr(job, "keys", None)          # the daemon shares its KeyBook
+    if book is None:
+        book = KeyBook(C.data_dir(cfg) / "live-keys.json")
+        await asyncio.to_thread(book.refresh, C.get(cfg, "live.base_url"),
+                                C.get(cfg, "live.auth_header", "x-goog-api-key"), C.env_value(cfg, "live.token_env") or "")
     live = LiveSession(lc)
     channel = {}
 
@@ -155,8 +161,9 @@ async def place_call(cfg: dict, job: "Job", router: CallRouter, number: str, age
         store = CallStore(C.data_dir(cfg), "outbound", call_uuid.replace("-", ""))
         print(f"answered; folder {store.dir}", flush=True)
         # The model socket is opened at answer: a socket left idle through the ringing may be closed (review H2).
+        nonlocal live
         try:
-            await asyncio.wait_for(live.open(), 8)
+            live = await open_live(lc, book)
         except Exception as e:
             store.event(f"live open failed: {e}")
 
@@ -171,6 +178,7 @@ async def place_call(cfg: dict, job: "Job", router: CallRouter, number: str, age
 
         sess = CallSession(conn, live, agent, store, "outbound", national, task, call_opts(cfg, max_min),
                            send_dtmf=dtmf, reopen=reopen, plan=plan)
+        sess.keys = book
         sess.thinker = make_thinker(cfg, agent, "outbound", task, store, sess._on_decision)
         try:
             result.update(await sess.run())
