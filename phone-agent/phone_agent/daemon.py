@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import socket
 import time
 from datetime import datetime
 
@@ -40,6 +41,8 @@ class Daemon:
         self.max_per_day = int(C.get(cfg, "answer.max_per_day", 20))
         self.status_path = C.data_dir(cfg) / "daemon-status.json"
         self.stop = asyncio.Event()
+        self.media_nets: list[str] = list(C.get(cfg, "sip.media_nets", []) or [])
+        self._route_said = ""
         # load scipy and Pillow now: at the first call they cost 0.9 s of silence before the greeting
         from .agent import notepad
         from .audio.resample import StreamResampler
@@ -60,11 +63,27 @@ class Daemon:
                 log.info("incoming call from %s", caller)
                 # open the model socket during the ring (~1-2 s saved), so the greeting comes first
                 pre = asyncio.ensure_future(self._open_live())
+                self._route_task = asyncio.ensure_future(self._media_route())
                 self.router.handlers[u] = lambda conn, c=caller, p=pre: self._inbound(conn, c, p)
                 asyncio.ensure_future(self._missed_watch(u, caller, pre))
         if ev.get("Event") == "Registry":
             self.registered = ev.get("Status", self.registered)
             log.info("registration: %s", self.registered)
+
+    async def _media_route(self) -> None:
+        """Sound comes from another address of the provider than SIP: keep that whole network off a running VPN."""
+        try:
+            if not self.media_nets:
+                ip = await asyncio.to_thread(socket.gethostbyname, C.get(self.cfg, "sip.host"))
+                self.media_nets = [ip.rsplit(".", 1)[0] + ".0/24"]
+            p = await asyncio.create_subprocess_exec("sudo", "-n", "/usr/local/sbin/pa-media-route", *self.media_nets,
+                                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            out = (await asyncio.wait_for(p.communicate(), 5))[0].decode("utf-8", "replace").strip()
+            if out and out != self._route_said:
+                log.info("media route: %s", out[:200])
+            self._route_said = out
+        except Exception as e:
+            log.info("media route not set: %s", e)
 
     async def _missed_watch(self, u: str, caller: str, pre) -> None:
         """Hung up during the ring: close the pre-opened model socket and tell the owner about the missed call."""
@@ -177,6 +196,7 @@ class Daemon:
 
     async def _heartbeat(self):
         while not self.stop.is_set():
+            await self._media_route()
             out = await self.job.ast.cli("pjsip show registrations")
             line = next((x for x in out.splitlines() if "asiatech-reg" in x), "")
             for s in ("Registered", "Rejected", "Unregistered"):
