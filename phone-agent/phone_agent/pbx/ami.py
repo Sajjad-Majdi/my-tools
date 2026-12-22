@@ -87,9 +87,6 @@ class AMI:
         return await self.action("Originate", Channel=f"Local/{local_exten}@pa-test", Context="pa-bridge", Exten="s",
                                  Priority=1, Async="true", Variable=v)
 
-    async def redirect(self, channel: str) -> dict:
-        return await self.action("Redirect", Channel=channel, Context="pa-bridge", Exten="s", Priority=1)
-
     async def hangup(self, channel: str) -> dict:
         return await self.action("Hangup", Channel=channel)
 

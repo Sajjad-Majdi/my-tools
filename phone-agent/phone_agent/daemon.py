@@ -70,7 +70,6 @@ class Daemon:
                 self._route_task = asyncio.ensure_future(self._media_route())
                 self.router.handlers[u] = lambda conn, c=caller, p=pre, a=agent: self._inbound(conn, c, p, a)
                 asyncio.ensure_future(self._missed_watch(u, caller, pre))
-                asyncio.ensure_future(self._pick_up(ev.get("Channel", ""), pre))
         if ev.get("Event") == "Registry":
             self.registered = ev.get("Status", self.registered)
             log.info("registration: %s", self.registered)
@@ -89,20 +88,6 @@ class Daemon:
             self._route_said = out
         except Exception as e:
             log.info("media route not set: %s", e)
-
-    async def _pick_up(self, channel: str, pre: Warm) -> None:
-        """Answer after ring_seconds, but not before the model's first word is here (the dialplan answers by itself
-        1.5 s later at the latest), so the caller hears the greeting at once."""
-        async def ready():
-            await asyncio.sleep(self.agent.ring_seconds)
-            await pre.voice.wait()
-        try:
-            await asyncio.wait_for(ready(), self.agent.ring_seconds + 1.4)
-            r = await self.job.ami.redirect(channel)
-            if r.get("Response") != "Success":
-                log.info("pick up: %s", r.get("Message", ""))
-        except asyncio.TimeoutError:
-            pass
 
     async def _missed_watch(self, u: str, caller: str, pre) -> None:
         """Hung up during the ring: close the pre-opened model socket and tell the owner about the missed call."""

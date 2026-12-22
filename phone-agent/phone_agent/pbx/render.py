@@ -87,7 +87,7 @@ def render(cfg: dict, run_dir: Path, register: bool, reg_expires: int = 300, dae
         # send OPTIONS every 25 s so the router's UDP mapping stays open for incoming INVITEs.
         "REG_RETRY": 60 if daemon else 120, "REG_MAX_RETRIES": 100000 if daemon else 2,
         "QUALIFY": 25 if daemon else 0, "ANSWER": 1 if daemon else 0, 
-        "RING": max(0, int(ring_s)) + 1.5,   # the latest; the daemon answers earlier (_pick_up)
+        "RING": max(0, int(ring_s)) + 0.5,   # the model needs about 2.6 s from the first ring to its first word
         "AMI_PORT": ports["ami"], "AS_PORT": ports["audiosocket"],
         # "external" = advertise the Windows address (review H1). Measured 2026-12-21: WinNAT remaps the source port;
         # a Via with the Windows LAN address and the old port makes the ONT's SIP ALG lose every reply, and that

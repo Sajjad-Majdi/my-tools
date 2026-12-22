@@ -23,7 +23,8 @@ exten => s,1,Set(PA_CALLER=${CALLERID(num)})
 [pa-bridge]
 exten => s,1,Set(GROUP()=pa-call)
  same => n,Answer()
- same => n,Set(JITTERBUFFER(adaptive)=120,1000,20)
+; No JITTERBUFFER here: when the provider starts a new sound stream in the call (sequence jump) it drops every later
+; packet, so the caller is never heard again (lab, 2026-12-22). The Python side evens out late packets.
  same => n,AudioSocket(${PA_UUID},${PA_AS})
  same => n,Hangup()
 exten => h,1,UserEvent(PAStats,PAUUID: ${PA_UUID},rxjitter: ${CHANNEL(rtcp,rxjitter)},rxploss: ${CHANNEL(rtcp,rxploss)},rtt: ${CHANNEL(rtcp,rtt)})
