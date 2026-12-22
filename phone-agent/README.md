@@ -102,9 +102,9 @@ Call folders: `data/calls/<time>_<in|out>_<id>/` with `audio.wav`, `transcript.j
 ### Recorded sentences and callers with no purpose
 
 - `[clips]` in the agent file holds three fixed sentences: `greeting`, `warning`, `goodbye`. Record them once in the
-  agent's own voice: `python scripts/make-clips.py secretary-fa` (inside WSL; one Live session per try). The files are
-  `<agent file without .toml>/<clip>.wav`, 8 kHz mono; a clean sentence cut from the right channel of a call's
-  `audio.wav` works too (the model may refuse to read a lone goodbye).
+  agent's own voice: `python scripts/make-clips.py secretary-fa` (Gemini TTS, same preset voice, no Live session). The files are
+  `<agent file without .toml>/<clip>.wav`, 8 kHz mono. A list of sentences gives `<clip>-1.wav` ...: every call takes
+  another one.
 - The greeting plays 0.3 s after the call is answered, while the model still connects (without it: about 2.5 s of silence).
 - The thinker marks a caller as `time_waster` (prank, nonsense, endless chat). After 15 s, and when that lasts 8 s, the
   warning plays; if he goes on, the goodbye plays and the line closes, even while he talks. Silence and the time

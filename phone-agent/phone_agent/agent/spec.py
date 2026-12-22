@@ -1,9 +1,10 @@
 """Agent files (spec 4.1) and the system_instruction builder."""
 from __future__ import annotations
 
+import random
 import tomllib
 import wave
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -60,24 +61,47 @@ class Agent:
     idle_hangup_s: int = 30
     tools: list = field(default_factory=lambda: ["end_call"])
     share_number: bool = False
-    clip_text: dict = field(default_factory=dict)    # clip name -> sentence
-    clips: dict = field(default_factory=dict)        # clip name -> 8 kHz PCM16; only the recorded ones
+    clip_text: dict = field(default_factory=dict)    # clip name -> sentence, or a list to choose from
+    clips: dict = field(default_factory=dict)        # clip name -> 8 kHz PCM16 (see pick_clips); only the recorded ones
 
 
-def clip_path(agent_file: Path, clip: str) -> Path:
-    return agent_file.with_suffix("") / f"{clip}.wav"
+def clip_files(agent_file: Path, clip: str, texts) -> list[tuple[Path, str]]:
+    """One sentence: <clip>.wav. A list of sentences: <clip>-1.wav, <clip>-2.wav ... One of them plays per call."""
+    d = agent_file.with_suffix("")
+    if isinstance(texts, str):
+        return [(d / f"{clip}.wav", texts)]
+    return [(d / f"{clip}-{i}.wav", t) for i, t in enumerate(texts, 1)]
 
 
-def _read_clips(path: Path) -> dict:
-    out = {}
+def _read_clips(path: Path, texts: dict) -> dict:
+    """clip name -> list of (sentence, sound)"""
+    out: dict = {}
     for c in CLIPS:
-        try:
-            with wave.open(str(clip_path(path, c)), "rb") as w:
-                if (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (8000, 1, 2):
-                    out[c] = w.readframes(w.getnframes())
-        except (OSError, EOFError, wave.Error):
-            pass
+        for file, text in clip_files(path, c, texts.get(c, [])):
+            try:
+                with wave.open(str(file), "rb") as w:
+                    if (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (8000, 1, 2):
+                        out.setdefault(c, []).append((text, w.readframes(w.getnframes())))
+            except (OSError, EOFError, wave.Error):
+                pass
     return out
+
+
+_last: dict = {}
+
+
+def pick_clips(agent: Agent) -> Agent:
+    """The agent for one call: one sentence per clip, by chance, never the one of the call before."""
+    text = {k: (v if isinstance(v, str) else random.choice(v) if v else "") for k, v in agent.clip_text.items()}
+    clips = {}
+    for c, v in agent.clips.items():
+        if isinstance(v, bytes):
+            clips[c] = v
+            continue
+        free = [x for x in v if x[0] != _last.get(c)] or v
+        text[c], clips[c] = random.choice(free)
+        _last[c] = text[c]
+    return replace(agent, clip_text=text, clips=clips)
 
 
 def load(path: Path) -> Agent:
@@ -91,7 +115,7 @@ def load(path: Path) -> Agent:
                  allowed_callers=inb.get("allowed_callers", []), max_minutes=lim.get("max_minutes", 10),
                  idle_hangup_s=lim.get("idle_hangup_s", 30), tools=tl.get("enabled", ["end_call"]),
                  share_number=d.get("share_number", False), clip_text=d.get("clips", {}),
-                 clips=_read_clips(path) if d.get("clips") else {})
+                 clips=_read_clips(path, d.get("clips", {})))
 
 
 def find(name: str, dirs: list[Path]) -> Agent:

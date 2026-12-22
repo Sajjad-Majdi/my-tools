@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Awaitable, Callable, Optional
 
 from ..agent import tools as agent_tools
-from ..agent.spec import Agent, build_prompt
+from ..agent.spec import Agent, build_prompt, pick_clips
 from ..audio.audiosocket import FRAME_BYTES, AudioSocketConn
 from ..audio.levels import SpeechMeter, dbfs
 from ..audio.playout import SILENCE, Playout
@@ -69,6 +69,7 @@ class CallSession:
     live_ready: Optional[Awaitable[LiveSession]] = None   # still connecting: `live` is a placeholder until then
 
     def __post_init__(self):
+        self.agent = pick_clips(self.agent)
         self.playout = Playout(self.opts.playout_policy, self.opts.target_ms, self.opts.max_ms, self.opts.hard_max_ms,
                                self.opts.soft_ms)
         self.up_rs = StreamResampler(8000, 16000, low_delay=True)

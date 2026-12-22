@@ -107,3 +107,14 @@ def test_silent_caller_gets_a_goodbye():
 def test_prompt_knows_the_greeting_was_said():
     assert "already said" in build_prompt(_agent(), "inbound", "")
     assert "Greet them at once" in build_prompt(Agent(name="t"), "inbound", "")
+
+
+def test_every_call_takes_another_greeting():
+    from phone_agent.agent.spec import pick_clips
+    a = Agent(name="t", clip_text={"greeting": ["یک", "دو", "سه"], "goodbye": "خداحافظ"},
+              clips={"greeting": [("یک", b"1"), ("دو", b"2"), ("سه", b"3")], "goodbye": [("خداحافظ", b"4")]})
+    seen = [pick_clips(a) for _ in range(40)]
+    said = [x.clip_text["greeting"] for x in seen]
+    assert len(set(said)) == 3 and all(p != q for p, q in zip(said, said[1:]))
+    assert all(x.clips["greeting"] == {"یک": b"1", "دو": b"2", "سه": b"3"}[x.clip_text["greeting"]] for x in seen)
+    assert all(x.clips["goodbye"] == b"4" for x in seen)
