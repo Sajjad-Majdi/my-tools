@@ -9,10 +9,11 @@ import websockets
 
 
 class FakeLive:
-    def __init__(self, tool_call: bool = True, reconnect: bool = False, audio_ms: int = 600):
+    def __init__(self, tool_call: bool = True, reconnect: bool = False, audio_ms: int = 600, level: int = 1):
         self.tool_call = tool_call
         self.reconnect = reconnect
         self.audio_ms = audio_ms
+        self.level = level
         self.received: list[dict] = []
         self.headers: list[dict] = []
         self.audio_bytes_in = 0
@@ -41,7 +42,7 @@ class FakeLive:
                 self.received.append(ev)
             if t == "interaction.create":
                 await ws.send(json.dumps({"event_type": "interaction.created", "interaction_id": "int-1"}))
-                pcm = b"\x01\x00" * (24 * self.audio_ms)  # 24 kHz mono
+                pcm = self.level.to_bytes(2, "little") * (24 * self.audio_ms)  # 24 kHz mono
                 await ws.send(json.dumps({"event_type": "output.audio.start", "stream_id": "s1"}))
                 for i in range(0, len(pcm), 4800):
                     await ws.send(json.dumps({"event_type": "output.audio.append", "stream_id": "s1",

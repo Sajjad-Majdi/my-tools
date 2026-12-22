@@ -105,7 +105,9 @@ Call folders: `data/calls/<time>_<in|out>_<id>/` with `audio.wav`, `transcript.j
   agent's own voice: `python scripts/make-clips.py secretary-fa` (Gemini TTS, same preset voice, no Live session). The files are
   `<agent file without .toml>/<clip>.wav`, 8 kHz mono. A list of sentences gives `<clip>-1.wav` ...: every call takes
   another one.
-- The greeting plays 0.3 s after the call is answered, while the model still connects (without it: about 2.5 s of silence).
+- The model greets live: `live/warm.py` creates the session at the first ring, keeps what it says and hands it over at
+  the answer (`ring_seconds` = 2 is about what it needs). No word 1 s after the answer: the recorded greeting plays and
+  the late live one stays muted. A caller who hangs up while it rings also uses one Live session.
 - The thinker marks a caller as `time_waster` (prank, nonsense, endless chat). After 15 s, and when that lasts 8 s, the
   warning plays; if he goes on, the goodbye plays and the line closes, even while he talks. Silence and the time
   limit end with the same goodbye. Check the judgement without a call: `scripts/caller-kind-test.py`.

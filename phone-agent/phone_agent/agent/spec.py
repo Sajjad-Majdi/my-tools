@@ -36,7 +36,8 @@ NO_TOOLS = (
     "for you after your goodbye, so after the goodbye just stay silent."
 )
 DISCLOSE = "In your first sentence, say briefly that you are the AI assistant of {owner}."
-START_IN = "The caller has just been connected. Greet them at once{words}."
+START_IN = ("The caller has just been connected. Speak first, at once, before the caller says anything{words}. Then stop and "
+            "listen. Greet only this once.")
 START_IN_CLIP = ("You have just picked up the phone and already said: «{words}» The caller heard it. Never greet or "
                  "introduce yourself again. Stay silent until the caller says something, then answer that.")
 CLIPS = ("greeting", "warning", "goodbye")   # fixed sentences, recorded in the agent's own voice (scripts/make-clips.py)
@@ -137,7 +138,7 @@ HINT_TEXT = {
 
 
 def build_prompt(agent: Agent, direction: str, other: str, task: str = "", now: datetime | None = None,
-                 hint_channel: str = "none", plan: str = "", tools: bool = True) -> str:
+                 hint_channel: str = "none", plan: str = "", tools: bool = True, live_greeting: bool = False) -> str:
     now = now or datetime.now()
     parts = [HEADER_FA]
     if not tools:
@@ -157,10 +158,10 @@ def build_prompt(agent: Agent, direction: str, other: str, task: str = "", now: 
     words = agent.clip_text.get("greeting", "")
     if direction != "inbound":
         parts.append(START_OUT)
-    elif "greeting" in agent.clips and words:
+    elif "greeting" in agent.clips and words and not live_greeting:
         parts.append(START_IN_CLIP.format(words=words))
     else:
-        parts.append(START_IN.format(words=f" with «{words}»" if words else ""))
+        parts.append(START_IN.format(words=f": «{words}»" if words else ""))
     if agent.system_prompt.strip():
         parts.append(agent.system_prompt.strip())
     knob = knobs.block(agent.backchannel, agent.interruption)

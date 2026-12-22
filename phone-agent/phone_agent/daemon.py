@@ -19,9 +19,10 @@ from . import config as C
 from . import notify
 from .agent import spec as agent_spec
 from .audio import audiosocket
-from .call.session import CallSession
+from .call.session import CallSession, voice_setup
 from .call.store import CallStore
 from .live.client import LiveSession
+from .live.warm import Warm
 from .live.keys import KeyBook, open_live
 from .agent.thinker import ThinkerConfig, post_call
 from .runner import CallRouter, Job, agent_dirs, call_opts, live_cfg, make_thinker, place_call
@@ -41,6 +42,8 @@ class Daemon:
         self.max_per_day = int(C.get(cfg, "answer.max_per_day", 20))
         self.status_path = C.data_dir(cfg) / "daemon-status.json"
         self.stop = asyncio.Event()
+        self.standby: LiveSession | None = None
+        self.standby_t = 0.0
         self.media_nets: list[str] = list(C.get(cfg, "sip.media_nets", []) or [])
         self._route_said = ""
         # load scipy and Pillow now: at the first call they cost 0.9 s of silence before the greeting
@@ -61,11 +64,13 @@ class Daemon:
             u, caller = ev.get("PAUUID", ""), ev.get("Caller", "")
             if u and u != "none":
                 log.info("incoming call from %s", caller)
-                # open the model socket during the ring (~1-2 s saved), so the greeting comes first
-                pre = asyncio.ensure_future(self._open_live())
+                # the model starts during the ring, so it greets live the moment the call is answered
+                agent = agent_spec.pick_clips(self.agent)
+                pre = self._warm(agent, caller)
                 self._route_task = asyncio.ensure_future(self._media_route())
-                self.router.handlers[u] = lambda conn, c=caller, p=pre: self._inbound(conn, c, p)
+                self.router.handlers[u] = lambda conn, c=caller, p=pre, a=agent: self._inbound(conn, c, p, a)
                 asyncio.ensure_future(self._missed_watch(u, caller, pre))
+                asyncio.ensure_future(self._pick_up(ev.get("Channel", ""), pre))
         if ev.get("Event") == "Registry":
             self.registered = ev.get("Status", self.registered)
             log.info("registration: %s", self.registered)
@@ -85,14 +90,27 @@ class Daemon:
         except Exception as e:
             log.info("media route not set: %s", e)
 
+    async def _pick_up(self, channel: str, pre: Warm) -> None:
+        """Answer after ring_seconds, but not before the model's first word is here (the dialplan answers by itself
+        1.5 s later at the latest), so the caller hears the greeting at once."""
+        async def ready():
+            await asyncio.sleep(self.agent.ring_seconds)
+            await pre.voice.wait()
+        try:
+            await asyncio.wait_for(ready(), self.agent.ring_seconds + 1.4)
+            r = await self.job.ami.redirect(channel)
+            if r.get("Response") != "Success":
+                log.info("pick up: %s", r.get("Message", ""))
+        except asyncio.TimeoutError:
+            pass
+
     async def _missed_watch(self, u: str, caller: str, pre) -> None:
         """Hung up during the ring: close the pre-opened model socket and tell the owner about the missed call."""
         await asyncio.sleep(self.agent.ring_seconds + 12)
         if self.router.handlers.pop(u, None) is None:
             return   # the call was answered
         try:
-            live = await asyncio.wait_for(pre, 1) if not pre.done() else pre.result()
-            await live.close()
+            await pre.close()
         except Exception:
             pass
         log.info("missed call from %s (hung up while ringing)", caller)
@@ -102,33 +120,51 @@ class Daemon:
         await asyncio.to_thread(notify.send, self.cfg, text)
 
     async def _open_live(self) -> LiveSession:
+        live, self.standby = self.standby, None
+        if live is not None and not live.ended.is_set():
+            return live
         return await open_live(live_cfg(self.cfg, self.agent), self.keys)
 
-    async def _ready_live(self, pre, store: CallStore) -> LiveSession:
-        """The socket opened during the ring, or a new one when that failed or was closed meanwhile."""
-        try:
-            live = await pre if pre is not None else await self._open_live()
-            if not live.ended.is_set():
-                return live
-        except Exception as e:
-            store.event(f"live open failed: {e}")
-        return await self._open_live()
+    async def _keep_standby(self) -> None:
+        """One open socket waits for the next call (opening takes 0.5-1.2 s). An open socket alone uses no daily session."""
+        while not self.stop.is_set():
+            old = self.standby
+            if not self.busy.locked() and (old is None or old.ended.is_set() or time.monotonic() - self.standby_t > 240):
+                try:
+                    new = await open_live(live_cfg(self.cfg, self.agent), self.keys)
+                    if old is not None and old.ended.is_set():
+                        log.info("standby socket had closed after %.0f s", time.monotonic() - self.standby_t)
+                    took = self.standby is not old          # a call took the old one meanwhile: leave it alone
+                    self.standby, self.standby_t = new, time.monotonic()
+                    if old is not None and not took:
+                        await old.close()
+                except Exception as e:
+                    log.info("no standby socket: %s", str(e)[:120])
+                    await asyncio.sleep(20)
+            await asyncio.sleep(5)
 
-    async def _inbound(self, conn: audiosocket.AudioSocketConn, caller: str, pre=None):
+    def _warm(self, agent, caller: str) -> Warm:
+        tc = ThinkerConfig.from_cfg(self.cfg)
+        on = tc.enabled and bool(C.env_value(self.cfg, "live.token_env"))
+        prompt, tools, _ = voice_setup(agent, "inbound", caller, "", on, tc.hint_channel if on else "none",
+                                       live_greeting=True)
+        return Warm(self._open_live, prompt, tools, self.keys.started)
+
+    async def _inbound(self, conn: audiosocket.AudioSocketConn, caller: str, pre: Warm, agent):
         now = time.time()
         self.calls_today = [t for t in self.calls_today if now - t < 86400]
         if len(self.calls_today) >= self.max_per_day or self.busy.locked():
             await conn.hangup()
+            await pre.close()
             return
         self.calls_today.append(now)
         async with self.busy:
             self.active = "inbound"
             store = CallStore(C.data_dir(self.cfg), "inbound")
-            # the call starts at once with the recorded greeting; the model joins when its socket is open
-            sess = CallSession(conn, LiveSession(live_cfg(self.cfg, self.agent)), self.agent, store, "inbound", caller,
-                               "", call_opts(self.cfg, None), live_ready=self._ready_live(pre, store))
+            sess = CallSession(conn, LiveSession(live_cfg(self.cfg, agent)), agent, store, "inbound", caller,
+                               "", call_opts(self.cfg, None), live_ready=self._open_live, warm=pre)
             sess.keys = self.keys
-            sess.thinker = make_thinker(self.cfg, self.agent, "inbound", "", store, sess._on_decision)
+            sess.thinker = make_thinker(self.cfg, agent, "inbound", "", store, sess._on_decision)
             meta: dict = {}
             try:
                 meta = await sess.run()
@@ -228,7 +264,13 @@ class Daemon:
                 job.keys = self.keys
                 job.ami.listeners.append(self._on_event)
                 print(f"answering as '{self.agent.name}'; registration {self.registered}", flush=True)
-                await self._heartbeat()
+                keeper = asyncio.ensure_future(self._keep_standby())
+                try:
+                    await self._heartbeat()
+                finally:
+                    keeper.cancel()
+                    if self.standby is not None:
+                        await self.standby.close()
         finally:
             srv.close()
             ctl.close()

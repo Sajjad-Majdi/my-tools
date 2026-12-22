@@ -22,6 +22,7 @@ from ..audio.playout import SILENCE, Playout
 from ..audio.recorder import Recorder
 from ..audio.resample import StreamResampler
 from ..live.client import Handlers, LiveSession
+from ..live.warm import Warm
 from .store import CallStore
 
 log = logging.getLogger("phone_agent.call")
@@ -44,11 +45,23 @@ class CallOptions:
     uplink_q_max: int = 30
     page_quiet_s: float = 0.8        # a thought page waits until the caller has been quiet this long ...
     page_open_max_s: float = 2.5     # ... and his sentence is final (or he has been quiet this much longer)
-    clip_lead_ms: int = 300          # silence before the greeting: the phone network cuts the first moment
+    greet_wait_s: float = 1.0        # no live greeting this long after the answer: the recorded one plays
+    clip_lead_ms: int = 250          # silence before the greeting: the phone network cuts the first moment
     waster_min_s: float = 15.0       # no warning to a time-waster before this second of the call ...
     waster_hold_s: float = 8.0       # ... and only when the thinker has said so for this long
     warned_wait_s: float = 5.0       # time the caller gets after the warning
     clip_wait_s: float = 6.0         # a warning or goodbye waits at most this long for a pause
+
+
+def voice_setup(agent: Agent, direction: str, other: str = "", task: str = "", thinker: bool = False,
+                hint_channel: str = "none", plan: str = "", live_greeting: bool = False) -> tuple[str, list, list]:
+    """(prompt, tools, tools without the note tool) for one call."""
+    # with a thinker the voice model gets no tools: it notes the message, presses keys and ends the call itself
+    base = [] if thinker else agent_tools.declarations(agent.tools, open_inbound="*" in agent.allowed_callers)
+    tools = base + [agent_tools.owner_notes("")] if hint_channel in ("tools", "result") else list(base)
+    prompt = build_prompt(agent, direction, other, task, hint_channel=hint_channel, plan=plan, tools=bool(tools),
+                          live_greeting=live_greeting)
+    return prompt, tools, list(base)
 
 
 @dataclass
@@ -66,7 +79,8 @@ class CallSession:
     thinker: Optional[object] = None        # agent.thinker.Thinker; never in the audio path
     keys: Optional[object] = None           # live.keys.KeyBook: skips keys whose daily limit is used up
     plan: str = ""                          # outbound call plan from the thinker model
-    live_ready: Optional[Awaitable[LiveSession]] = None   # still connecting: `live` is a placeholder until then
+    live_ready: Optional[Callable[[], Awaitable[LiveSession]]] = None   # opens the socket: `live` is a placeholder until then
+    warm: Optional[Warm] = None             # the session that started while the phone rang: the model greets live
 
     def __post_init__(self):
         self.agent = pick_clips(self.agent)
@@ -112,6 +126,8 @@ class CallSession:
         self._close_cause = ""                  # the goodbye is wanted or playing: the call ends after it
         self._waster_t: Optional[float] = None
         self._warned = False
+        self._skip_until = 0.0
+        self._greet_t: Optional[float] = None   # until then the live greeting may start
 
     # ---- live callbacks -------------------------------------------------
     def _handlers(self) -> Handlers:
@@ -134,6 +150,8 @@ class CallSession:
 
     def _on_audio(self, sid: str, pcm24: bytes):
         self._heard_agent = True
+        if self._greet_t is not None and self.playout.depth_ms() == 0 and dbfs(pcm24) < -50.0:
+            return                              # silence before the first word: do not wait through it
         self.playout.push(sid, self.down_rs.process(pcm24))
         self._last_push_t = time.monotonic()
 
@@ -311,6 +329,19 @@ class CallSession:
 
     def _clip_tick(self, model_frame: bytes, now: float) -> bytes:
         """One downlink frame: the recorded sentence when one plays, else the voice model."""
+        if self._greet_t is not None:
+            if dbfs(model_frame) > -50.0:
+                self._greet_t = None
+                self.store.event("live greeting")
+            elif now >= self._greet_t:
+                self._greet_t = None
+                if self._play_clip("greeting"):
+                    self._skip_until = now + 10     # the model is late: its own greeting must not follow the recorded one
+        if now < self._skip_until and not self._clip:
+            if self.caller_meter.last_speech_t > self._clip_end_t > 0:
+                self._skip_until = 0.0
+            elif dbfs(model_frame) > -50.0:
+                self._mute_until = now + 0.3
         if self._want_clip and not self._clip:
             pause = self._agent_quiet(0.3) and not self.caller_meter.spoke_within(now, 0.4)
             if pause or now - self._want_t > self.opts.clip_wait_s:
@@ -337,9 +368,22 @@ class CallSession:
 
     async def _connect(self, prompt: str, tools: list) -> None:
         """Runs beside the audio clock, so the greeting never waits for the model."""
+        if self.warm is not None:
+            try:
+                await self.warm.ready
+                self._setup = self.warm.setup
+                self.playout.max_ms = 4000       # what it said during the ring plays whole; pauses in it catch up
+                self.live = self.warm.live       # first: a replayed quota error must know its key
+                self.warm.hand_over(self._handlers())
+                self.created = True
+                self.store.event(f"live since the ring {self.warm.times}")
+                return
+            except Exception as e:
+                self.store.event(f"warm start failed: {e}")
+                self._greet_t = 0.0
         try:
             if self.live_ready is not None:
-                new = await self.live_ready
+                new = await self.live_ready()
                 new.h = self._handlers()
                 self.live = new
             self._setup = (prompt, tools)
@@ -428,15 +472,9 @@ class CallSession:
     # ---- main -----------------------------------------------------------
     async def run(self) -> dict:
         self.live.h = self._handlers()
-        # with a thinker the voice model gets no tools: it notes the message, presses keys and ends the call itself
-        tools = [] if self.thinker is not None else \
-            agent_tools.declarations(self.agent.tools, open_inbound="*" in self.agent.allowed_callers)
         ch = getattr(getattr(self.thinker, "cfg", None), "hint_channel", "none") if self.thinker else "none"
-        self._tools_base = list(tools)
-        if ch in ("tools", "result"):
-            tools = tools + [agent_tools.owner_notes("")]
-        prompt = build_prompt(self.agent, self.direction, self.other, self.task, hint_channel=ch, plan=self.plan,
-                              tools=bool(tools))
+        prompt, tools, self._tools_base = voice_setup(self.agent, self.direction, self.other, self.task,
+                                                      self.thinker is not None, ch, self.plan)
         pump = asyncio.create_task(self.conn.pump())
         sender = asyncio.create_task(self._uplink_sender())
         max_s = 60 * (self.opts.max_minutes or self.agent.max_minutes)
@@ -446,8 +484,13 @@ class CallSession:
         next_stat = t0 + 1.0
         think = asyncio.create_task(self.thinker.run()) if self.thinker is not None else None
         connect = asyncio.create_task(self._connect(prompt, tools))
+        # the phone network cuts the first moment after the answer: the first word waits for it
+        hold = t0 + self.opts.clip_lead_ms / 1000 if self.warm is not None else 0.0
         if self.direction == "inbound":
-            self._play_clip("greeting", self.opts.clip_lead_ms)
+            if self.warm is not None:
+                self._greet_t = t0 + self.opts.greet_wait_s
+            else:
+                self._play_clip("greeting", self.opts.clip_lead_ms)
         try:
             while not self.ending.is_set():
                 now = time.monotonic()
@@ -457,7 +500,7 @@ class CallSession:
                 if late > 0.1:      # more than 100 ms late: resync, never burst
                     next_t = now
                 # downlink: exactly one frame to Asterisk
-                down = self._clip_tick(self.playout.pop(), now)
+                down = SILENCE if now < hold else self._clip_tick(self.playout.pop(), now)
                 await self.conn.send_audio(down)
                 # uplink: Asterisk delivers frames in bursts. Take one per tick, two while a backlog exists
                 # (catch up without losing the caller's words); drop only above 25 frames (500 ms).
@@ -526,6 +569,8 @@ class CallSession:
                     for reason, ms in agg.items():
                         self.store.event(f"playout {reason} {ms} ms")
                     self.playout.events.clear()
+                if self.warm is not None and now - t0 > 8 and self.playout.max_ms != self.opts.max_ms:
+                    self.playout.max_ms = self.opts.max_ms
                 # end conditions
                 if self.conn.closed.is_set():
                     self._finish_soon("caller_hangup")
