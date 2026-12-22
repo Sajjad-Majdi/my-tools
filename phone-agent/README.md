@@ -94,6 +94,7 @@ Call folders: `data/calls/<time>_<in|out>_<id>/` with `audio.wav`, `transcript.j
    a clean stop (`pkill -TERM -f "phone_agent answer"` inside WSL) ends it. A second copy exits at once.
    With a VPN on this PC: run `scripts/wsl-setup-route.sh` once as root inside WSL. Asiatech's SIP server is
    185.98.113.196 but its sound comes from 185.98.113.211: through the VPN a call connects and stays silent both ways.
+   Also exclude the sound servers (185.98.113.210 and .211) in the VPN app: the route alone brought only the outgoing sound back.
    The daemon then keeps the provider's /24 on the home line (`sip.media_nets` overrides the network).
 4. Test without a phone: `scripts/fake-inbound.sh` (inside WSL) pushes a fake incoming call into the daemon.
    `scripts/reload-dialplan.sh` reloads a changed dialplan without dropping the registration.
