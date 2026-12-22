@@ -40,6 +40,14 @@ class Daemon:
         self.max_per_day = int(C.get(cfg, "answer.max_per_day", 20))
         self.status_path = C.data_dir(cfg) / "daemon-status.json"
         self.stop = asyncio.Event()
+        # load scipy and Pillow now: at the first call they cost 0.9 s of silence before the greeting
+        from .agent import notepad
+        from .audio.resample import StreamResampler
+        StreamResampler(8000, 16000).process(b"\0" * 320)
+        try:
+            notepad.render_jpeg("ready")
+        except ImportError:
+            pass
         self.keys = KeyBook(C.data_dir(cfg) / "live-keys.json")
         self.keys.refresh(C.get(cfg, "live.base_url"), C.get(cfg, "live.auth_header", "x-goog-api-key"),
                           C.env_value(cfg, "live.token_env") or "")
@@ -77,6 +85,16 @@ class Daemon:
     async def _open_live(self) -> LiveSession:
         return await open_live(live_cfg(self.cfg, self.agent), self.keys)
 
+    async def _ready_live(self, pre, store: CallStore) -> LiveSession:
+        """The socket opened during the ring, or a new one when that failed or was closed meanwhile."""
+        try:
+            live = await pre if pre is not None else await self._open_live()
+            if not live.ended.is_set():
+                return live
+        except Exception as e:
+            store.event(f"live open failed: {e}")
+        return await self._open_live()
+
     async def _inbound(self, conn: audiosocket.AudioSocketConn, caller: str, pre=None):
         now = time.time()
         self.calls_today = [t for t in self.calls_today if now - t < 86400]
@@ -87,18 +105,9 @@ class Daemon:
         async with self.busy:
             self.active = "inbound"
             store = CallStore(C.data_dir(self.cfg), "inbound")
-            live = None
-            try:
-                live = await pre if pre is not None else await self._open_live()
-            except Exception as e:
-                store.event(f"live open failed: {e}")
-            if live is None or live.ended.is_set():
-                live = LiveSession(live_cfg(self.cfg, self.agent))
-                try:
-                    live = await self._open_live()
-                except Exception as e:
-                    store.event(f"live open failed again: {e}")
-            sess = CallSession(conn, live, self.agent, store, "inbound", caller, "", call_opts(self.cfg, None))
+            # the call starts at once with the recorded greeting; the model joins when its socket is open
+            sess = CallSession(conn, LiveSession(live_cfg(self.cfg, self.agent)), self.agent, store, "inbound", caller,
+                               "", call_opts(self.cfg, None), live_ready=self._ready_live(pre, store))
             sess.keys = self.keys
             sess.thinker = make_thinker(self.cfg, self.agent, "inbound", "", store, sess._on_decision)
             meta: dict = {}

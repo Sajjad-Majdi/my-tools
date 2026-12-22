@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import tomllib
+import wave
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -34,7 +35,10 @@ NO_TOOLS = (
     "for you after your goodbye, so after the goodbye just stay silent."
 )
 DISCLOSE = "In your first sentence, say briefly that you are the AI assistant of {owner}."
-START_IN = "The caller has just been connected. Greet them at once."
+START_IN = "The caller has just been connected. Greet them at once{words}."
+START_IN_CLIP = ("You have just picked up the phone and already said: «{words}» The caller heard it. Never greet or "
+                 "introduce yourself again. Stay silent until the caller says something, then answer that.")
+CLIPS = ("greeting", "warning", "goodbye")   # fixed sentences, recorded in the agent's own voice (scripts/make-clips.py)
 START_OUT = ("You placed this call. Wait until the person says hello, then introduce yourself in one short sentence "
              "and stop. If you hear nothing for three seconds, start speaking.")
 
@@ -56,6 +60,24 @@ class Agent:
     idle_hangup_s: int = 30
     tools: list = field(default_factory=lambda: ["end_call"])
     share_number: bool = False
+    clip_text: dict = field(default_factory=dict)    # clip name -> sentence
+    clips: dict = field(default_factory=dict)        # clip name -> 8 kHz PCM16; only the recorded ones
+
+
+def clip_path(agent_file: Path, clip: str) -> Path:
+    return agent_file.with_suffix("") / f"{clip}.wav"
+
+
+def _read_clips(path: Path) -> dict:
+    out = {}
+    for c in CLIPS:
+        try:
+            with wave.open(str(clip_path(path, c)), "rb") as w:
+                if (w.getframerate(), w.getnchannels(), w.getsampwidth()) == (8000, 1, 2):
+                    out[c] = w.readframes(w.getnframes())
+        except (OSError, EOFError, wave.Error):
+            pass
+    return out
 
 
 def load(path: Path) -> Agent:
@@ -68,7 +90,8 @@ def load(path: Path) -> Agent:
                  system_prompt=d.get("system_prompt", ""), ring_seconds=inb.get("ring_seconds", 8),
                  allowed_callers=inb.get("allowed_callers", []), max_minutes=lim.get("max_minutes", 10),
                  idle_hangup_s=lim.get("idle_hangup_s", 30), tools=tl.get("enabled", ["end_call"]),
-                 share_number=d.get("share_number", False))
+                 share_number=d.get("share_number", False), clip_text=d.get("clips", {}),
+                 clips=_read_clips(path) if d.get("clips") else {})
 
 
 def find(name: str, dirs: list[Path]) -> Agent:
@@ -107,7 +130,13 @@ def build_prompt(agent: Agent, direction: str, other: str, task: str = "", now: 
         parts.append("Call plan from your owner (follow it): " + plan)
     if hint_channel in HINT_TEXT:
         parts.append(HINT_TEXT[hint_channel])
-    parts.append(START_IN if direction == "inbound" else START_OUT)
+    words = agent.clip_text.get("greeting", "")
+    if direction != "inbound":
+        parts.append(START_OUT)
+    elif "greeting" in agent.clips and words:
+        parts.append(START_IN_CLIP.format(words=words))
+    else:
+        parts.append(START_IN.format(words=f" with «{words}»" if words else ""))
     if agent.system_prompt.strip():
         parts.append(agent.system_prompt.strip())
     knob = knobs.block(agent.backchannel, agent.interruption)

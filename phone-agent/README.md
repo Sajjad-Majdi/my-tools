@@ -95,6 +95,17 @@ Call folders: `data/calls/<time>_<in|out>_<id>/` with `audio.wav`, `transcript.j
 4. Test without a phone: `scripts/fake-inbound.sh` (inside WSL) pushes a fake incoming call into the daemon.
    `scripts/reload-dialplan.sh` reloads a changed dialplan without dropping the registration.
 
+### Recorded sentences and callers with no purpose
+
+- `[clips]` in the agent file holds three fixed sentences: `greeting`, `warning`, `goodbye`. Record them once in the
+  agent's own voice: `python scripts/make-clips.py secretary-fa` (inside WSL; one Live session per try). The files are
+  `<agent file without .toml>/<clip>.wav`, 8 kHz mono; a clean sentence cut from the right channel of a call's
+  `audio.wav` works too (the model may refuse to read a lone goodbye).
+- The greeting plays 0.3 s after the call is answered, while the model still connects (without it: about 2.5 s of silence).
+- The thinker marks a caller as `time_waster` (prank, nonsense, endless chat). After 15 s, and when that lasts 8 s, the
+  warning plays; if he goes on, the goodbye plays and the line closes, even while he talks. Silence and the time
+  limit end with the same goodbye. Check the judgement without a call: `scripts/caller-kind-test.py`.
+
 Every agent's prompt says the person on the line is never the owner: it does only the task of the call, refuses
 new tasks from the other side, and wraps up after about one minute of unrelated talk.
 

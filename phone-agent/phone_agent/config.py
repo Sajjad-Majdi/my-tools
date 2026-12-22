@@ -60,7 +60,7 @@ DEFAULTS: dict[str, Any] = {
         "enabled": True,
         "model": "gemini-3.5-flash-lite",   # measured 2026-12-21 through the gate: p50 1.2 s (gemini-helium low 2.8 s)
         "thinking_level": "minimal",       # bench: flash-lite minimal p50 1.2 s vs default 2.2 s
-        "timeout_s": 3.0,
+        "timeout_s": 5.0,
         "hint_channel": "video",            # hint-test 2026-12-21: video PASS; tools no effect; result = "Unknown function_result call_id"
         "post_call": True,                  # after the call: exact transcript + message from the audio
         "post_model": "gemini-helium",
