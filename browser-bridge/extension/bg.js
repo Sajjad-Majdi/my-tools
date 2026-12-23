@@ -212,7 +212,8 @@ async function exec(c, tabHint) {
     }
     case 'navigate': { const id = (await tab()).id; const w = waitLoad(id); await chrome.tabs.update(id, { url: c.url }); await w; await fx(id); return {}; }
     case 'reload': { const id = (await tab()).id; const w = waitLoad(id); await chrome.tabs.reload(id); await w; return {}; }
-    case 'open': { const x = await chrome.tabs.create({ url: c.url, active: !!c.active }); await waitLoad(x.id); return { id: x.id }; }
+    case 'open': { const wins = await chrome.windows.getAll({ windowTypes: ['normal'] }); const x = wins.length ? await chrome.tabs.create({ url: c.url, active: !!c.active }) : (await chrome.windows.create({ url: c.url, focused: false })).tabs[0]; // Chrome may run with no window
+      await waitLoad(x.id); return { id: x.id }; }
     case 'activate': { const x = await tab(); await chrome.tabs.update(x.id, { active: true }); await chrome.windows.update(x.windowId, { focused: true }); return {}; }
     case 'close': { await chrome.tabs.remove((await tab()).id); return {}; }
     case 'detach': { const id = (await tab()).id; if (attached.has(id)) await chrome.debugger.detach({ tabId: id }); attached.delete(id); return {}; }
